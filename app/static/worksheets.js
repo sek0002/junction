@@ -11,10 +11,16 @@
     function render(kind){
       const select=doc.querySelector(`[data-worksheet-select="${kind}"]`),current=active[kind],items=records[kind]||[];
       if(select){select.replaceChildren();const empty=doc.createElement('option');empty.value='';empty.textContent='Unsaved worksheet';select.append(empty);
-        for(const item of items){const option=doc.createElement('option');option.value=item.id;option.textContent=item.name;select.append(option);}select.value=current?.id||'';select.disabled=locked;}
+        for(const item of items){const option=doc.createElement('option');option.value=item.id;option.textContent=(item.starred?'★ ':'')+item.name;select.append(option);}select.value=current?.id||'';select.disabled=locked;}
       doc.querySelectorAll(`[data-worksheet-save="${kind}"]`).forEach(button=>button.disabled=locked);
       doc.querySelectorAll(`[data-worksheet-delete="${kind}"]`).forEach(button=>button.disabled=locked||!current);
       if(kind===scope){$('worksheet-save').disabled=$('worksheet-share').disabled=$('worksheet-new').disabled=locked||!scope;}
+    }
+    function setStar(kind,id,starred){
+      const item=records[kind]?.find(record=>record.id===id);
+      if(item)item.starred=starred;
+      if(active[kind]?.id===id)active[kind].starred=starred;
+      if(item)render(kind);
     }
     function applyListing(kind,result){
       records[kind]=result.items;active[kind]=result.current;hasContent[kind]=result.has_content;
@@ -118,7 +124,7 @@
     function syncTitles(){for(const[kind,input]of [['build','assembly-name'],['design','design-name']])$(kind+'-card-title').textContent=$(input).value||(kind==='build'?'New assembly':'New design');}
     doc.addEventListener('input',syncTitles);doc.addEventListener('change',syncTitles);
     for(const dialog of [$('worksheet-save-dialog'),$('worksheet-new-dialog')])dialog.addEventListener('cancel',event=>{if(locked)event.preventDefault();});
-    syncTitles();setScope(win.location.hash.slice(1));return{setScope,load,loadAll,share,syncTitles,records,active};
+    syncTitles();setScope(win.location.hash.slice(1));return{setScope,setStar,load,loadAll,open,share,syncTitles,records,active};
   }
   root.JunctionWorksheets={setup};
 })(window);

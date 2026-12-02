@@ -98,6 +98,7 @@ class Worksheet(BaseModel):
     name:str=Field(min_length=1,max_length=100)
     notes:str=Field(default='',max_length=4000)
     snapshot:dict
+    starred:bool=False
 
 
 class Snapshot(BaseModel):

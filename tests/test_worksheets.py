@@ -32,6 +32,28 @@ class WorksheetTests(unittest.TestCase):
     def save(self,scope,name=None):
         r=self.client.post('/api/worksheets',json={'scope':scope,'name':name or scope+' worksheet'});self.assertEqual(r.status_code,200,r.text);return r.json()
 
+    def test_worksheet_stars_survive_saves_and_workbench_switches(self):
+        saved=self.save('build','Favourite assembly')
+        star='/api/worksheets/'+saved['id']+'/star'
+        self.assertFalse(saved['starred'])
+        self.assertTrue(self.client.patch(star,json={'starred':True}).json()['starred'])
+        rename=self.client.post('/api/worksheets',json={'scope':'build','id':saved['id'],'name':'Renamed assembly'})
+        self.assertTrue(rename.json()['starred'])
+        bench=self.client.post('/api/workbenches',json={'name':'Original'}).json()
+        self.client.post('/api/workbenches/new',json={'discard_unsaved':True})
+        self.assertEqual(self.client.get('/api/worksheets/library').json()['items'],[])
+        self.client.post('/api/workbenches/'+bench['id']+'/open')
+        item,=self.client.get('/api/worksheets/library').json()['items']
+        self.assertEqual((item['name'],item['starred']),('Renamed assembly',True))
+        star='/api/worksheets/'+item['id']+'/star'
+        self.client.post('/api/auth/users',json={'username':'other','pin':'123456'})
+        with TestClient(app) as other:
+            other.post('/api/auth/login',json={'username':'other','pin':'123456'})
+            self.assertEqual(other.get('/api/worksheets/library').json()['items'],[])
+            self.assertEqual(other.patch(star,json={'starred':False}).status_code,404)
+        self.assertFalse(self.client.patch(star,json={'starred':False}).json()['starred'])
+        self.assertFalse(self.client.get('/api/worksheets?scope=build').json()['current']['starred'])
+
     def test_startup_overview_matches_lists_and_save_rejects_a_stale_target(self):
         snapshot=self.client.get('/api/workspace').json()
         first=self.save('build','First')

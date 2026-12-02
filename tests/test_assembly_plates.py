@@ -109,6 +109,14 @@ class SavedAssemblyExportTests(unittest.TestCase):
         self.assertEqual(csv_table(original.content,'Plate assignments')[0]['Total µL'],'20.00')
         self.assertEqual(csv_table(changed.content,'Plate assignments')[0]['Total µL'],'30.00')
 
+    def test_pdf_history_serves_the_original_pdf_and_qr(self):
+        self.create('xlsx')
+        pdf=self.create('pdf')
+        item,=self.client.get('/api/build-list/exports?format=pdf').json()['items']
+        files=item['download_url']+'/files/'
+        self.assertEqual(self.client.get(files+item['worksheet']).content,pdf.content)
+        self.assertEqual(self.client.get(files+'download-qr.png').content,qr_png(item['download_url']))
+
     def test_export_listing_is_private_and_linked_to_current_worksheet(self):
         saved=self.client.post('/api/worksheets',json={'scope':'build','name':'Plate worksheet','notes':''});self.assertEqual(saved.status_code,200,saved.text)
         self.create('csv');listed=self.client.get('/api/build-list/exports').json()['items'][0]

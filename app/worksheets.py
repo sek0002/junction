@@ -24,6 +24,10 @@ class Save(wb.Save):
     workspace:Workspace | None=None
 
 
+class Star(BaseModel):
+    starred:bool
+
+
 class New(BaseModel):
     scope:Scope
     discard_unsaved:bool=False
@@ -37,7 +41,7 @@ def parent(db):
 def current(db,scope,workspace=None):
     if workspace is None:workspace=wb.working(db)
     identifier=workspace.get('worksheet_ids',{}).get(scope)
-    return db.execute(f'SELECT {wb.SUMMARY_COLUMNS},scope,workbench_id FROM saved_worksheets WHERE id=? AND user_id=? AND scope=? AND workbench_id IS ? AND archived_at IS NULL',(identifier,user_id(),scope,workspace.get('workbench_id'))).fetchone() if identifier else None
+    return db.execute(f'SELECT {wb.SUMMARY_COLUMNS},starred,scope,workbench_id FROM saved_worksheets WHERE id=? AND user_id=? AND scope=? AND workbench_id IS ? AND archived_at IS NULL',(identifier,user_id(),scope,workspace.get('workbench_id'))).fetchone() if identifier else None
 
 
 def owned(db,identifier):
@@ -46,7 +50,7 @@ def owned(db,identifier):
     return row
 
 
-def summary(row):return wb.summary(row)|{'scope':row['scope']}
+def summary(row):return wb.summary(row)|{'scope':row['scope'],'starred':bool(row['starred'])}
 
 
 def subset(data,scope):
@@ -88,7 +92,7 @@ def registry(db,live=True,workspace=None):
     if workspace is None:workspace=wb.working(db)
     rows=db.execute('SELECT * FROM saved_worksheets WHERE user_id=? AND workbench_id IS ? AND archived_at IS NULL ORDER BY created_at,id',(user_id(),workspace.get('workbench_id'))).fetchall()
     active=workspace.get('worksheet_ids',{})
-    return [{'id':row['id'],'scope':row['scope'],'name':row['name'],'notes':row['notes'],
+    return [{'id':row['id'],'scope':row['scope'],'name':row['name'],'notes':row['notes'],'starred':bool(row['starred']),
         'snapshot':capture(db,row['scope'],workspace) if live and active.get(row['scope'])==row['id'] else json.loads(row['payload'])} for row in rows]
 
 
@@ -100,8 +104,8 @@ def restore_registry(db,data,workbench_id):
     mapping={}
     for item in data.get('worksheets',[]):
         identifier=str(uuid4());mapping[item['id']]=identifier;payload=wb.checked(item['snapshot'])
-        db.execute('INSERT INTO saved_worksheets(id,user_id,workbench_id,scope,name,notes,payload,metadata) VALUES(?,?,?,?,?,?,?,?)',
-            (identifier,user_id(),workbench_id,item['scope'],item['name'],item['notes'],wb.encode(payload),wb.encode(wb.metadata(db,payload,scope=item['scope']))))
+        db.execute('INSERT INTO saved_worksheets(id,user_id,workbench_id,scope,name,notes,payload,metadata,starred) VALUES(?,?,?,?,?,?,?,?,?)',
+            (identifier,user_id(),workbench_id,item['scope'],item['name'],item['notes'],wb.encode(payload),wb.encode(wb.metadata(db,payload,scope=item['scope'])),item.get('starred',False)))
     return {scope:mapping[old] for scope,old in data.get('worksheet_active',{}).items() if old in mapping}
 
 
@@ -125,12 +129,31 @@ def worksheet_listing(db,workspace,scope,rows,archived=False):
     return {'items':items,'current':active,'has_content':has_working_content(db,scope,workspace)}
 
 
+@router.get('/library')
+def worksheet_library():
+    with store.connection() as db:
+        migrate_recovered(db)
+        rows=db.execute('SELECT id,name,scope,starred,updated_at FROM saved_worksheets '
+                        'WHERE user_id=? AND workbench_id IS ? AND archived_at IS NULL ORDER BY updated_at DESC,id',
+                        (user_id(),parent(db)))
+        return {'items':[dict(row)|{'starred':bool(row['starred'])} for row in rows]}
+
+
+@router.patch('/{identifier}/star')
+def star_worksheet(identifier:str,payload:Star):
+    with store.connection() as db:
+        updated=db.execute('UPDATE saved_worksheets SET starred=? WHERE id=? AND user_id=? AND archived_at IS NULL',
+                           (payload.starred,identifier,user_id()))
+        if not updated.rowcount:raise HTTPException(404,'Worksheet not found.')
+    return {'id':identifier,'starred':payload.starred}
+
+
 @router.get('/overview')
 def worksheet_overview():
     with store.connection() as db:
         migrate_recovered(db)
         workspace=wb.working(db)
-        rows=db.execute(f'SELECT {wb.SUMMARY_COLUMNS},scope FROM saved_worksheets '
+        rows=db.execute(f'SELECT {wb.SUMMARY_COLUMNS},starred,scope FROM saved_worksheets '
                         'WHERE user_id=? AND workbench_id IS ? AND archived_at IS NULL ORDER BY updated_at DESC,id',
                         (user_id(),workspace.get('workbench_id')))
         by_scope={scope:[] for scope in KEYS}
@@ -143,7 +166,7 @@ def list_worksheets(scope:Scope,archived:bool=False):
     with store.connection() as db:
         migrate_recovered(db)
         workspace=projected_workspace(db,KEYS[scope] | {'workbench_id','worksheet_ids'})['data']
-        rows=db.execute(f'SELECT {wb.SUMMARY_COLUMNS},scope FROM saved_worksheets '
+        rows=db.execute(f'SELECT {wb.SUMMARY_COLUMNS},starred,scope FROM saved_worksheets '
                         'WHERE user_id=? AND workbench_id IS ? AND scope=? AND (archived_at IS NOT NULL)=? '
                         'ORDER BY updated_at DESC,id',(user_id(),workspace.get('workbench_id'),scope,archived))
         return worksheet_listing(db,workspace,scope,rows,archived)

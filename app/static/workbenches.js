@@ -32,10 +32,74 @@
         card.append(actions);list.append(card);
       }
     }
+    const types={build:'Assembly',design:'Design',compare:'Compare',mrna:'mRNA'};
+    let worksheets=[],pdfs=[],pdfLimit=12;
+    function renderWorksheets(){
+      const host=$('wb-sheets'),query=$('wb-sheet-search').value.trim().toLocaleLowerCase(),type=$('wb-sheet-type').value;
+      const visible=worksheets.filter(item=>(!type||item.scope===type)&&
+        (!$('wb-starred').checked||item.starred)&&item.name.toLocaleLowerCase().includes(query));
+      host.replaceChildren();
+      if(!visible.length)host.append(element('p',worksheets.length?'No worksheets match these filters.':'No saved worksheets in this workbench.','small muted'));
+      for(const item of visible){
+        const row=element('div',undefined,'wb-sheet-row'),star=element('button',item.starred?'★':'☆','icon-button wb-star');
+        star.type='button';star.title=(item.starred?'Unstar ':'Star ')+item.name;
+        star.setAttribute('aria-label','Star '+item.name);star.setAttribute('aria-pressed',String(item.starred));
+        star.onclick=async()=>{
+          star.disabled=true;
+          try{
+            const result=await api('/api/worksheets/'+encodeURIComponent(item.id)+'/star',{
+              method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({starred:!item.starred})});
+            const saved=worksheets.find(record=>record.id===item.id);
+            if(saved)saved.starred=result.starred;
+            root.JunctionWorksheetController.setStar(item.scope,item.id,result.starred);
+            renderWorksheets();
+            const next=[...host.querySelectorAll('.wb-star')].find(button=>button.dataset.id===item.id);
+            (next||$('wb-starred')).focus({preventScroll:true});
+          }catch(error){notify(error.message);star.disabled=false;}
+        };
+        star.dataset.id=item.id;
+        const open=element('button',item.name,'wb-sheet-name');open.type='button';
+        open.onclick=()=>root.JunctionWorksheetController.open(item.scope,item.id);
+        row.append(star,open,element('small',types[item.scope],'muted'));host.append(row);
+      }
+    }
+    function renderPdfs(){
+      const host=$('wb-pdfs');host.replaceChildren();
+      if(!pdfs.length)host.append(element('p','No assembly PDFs exported yet.','small muted'));
+      for(const item of pdfs.slice(0,pdfLimit)){
+        const base=new URL(item.download_url,win.location.href).pathname.replace(/\/$/,'');
+        if(!/^\/exports\/[a-zA-Z0-9_-]{32}$/.test(base))continue;
+        const row=element('article',undefined,'wb-pdf-row'),info=element('div'),qrLink=element('a');
+        const title=item.worksheet_name||'Assembly worksheet',qr=element('img');
+        qr.width=112;qr.height=112;qr.loading='lazy';qr.src=base+'/files/download-qr.png';
+        qr.alt='Export QR code for '+item.worksheet;qrLink.href=base;qrLink.target='_blank';qrLink.rel='noopener noreferrer';qrLink.append(qr);
+        const pdf=element('a','Download PDF');pdf.href=base+'/files/'+encodeURIComponent(item.worksheet);pdf.setAttribute('aria-label','Download '+item.worksheet);
+        info.append(element('strong',title),element('small',date(item.created_at)||item.date,'muted'),
+          element('small',item.worksheet,'muted'),pdf);row.append(qrLink,info);host.append(row);
+      }
+      if(pdfs.length>pdfLimit){
+        const more=element('button','Show more PDFs','secondary compact');more.type='button';
+        more.onclick=()=>{pdfLimit+=12;renderPdfs();};host.append(more);
+      }
+    }
+    for(const id of ['wb-sheet-search','wb-sheet-type','wb-starred'])
+      $(id).addEventListener(id==='wb-sheet-search'?'input':'change',renderWorksheets);
+    async function loadLibrary(revision){
+      const loadSection=async(url,host,apply)=>{
+        try{const result=await api(url);if(revision===loadRevision)apply(result.items);}
+        catch(error){if(revision===loadRevision)$(host).textContent=error.message;}
+      };
+      await Promise.all([
+        loadSection('/api/worksheets/library','wb-sheets',items=>{worksheets=items;renderWorksheets();}),
+        loadSection('/api/build-list/exports?format=pdf','wb-pdfs',items=>{pdfs=items;renderPdfs();})
+      ]);
+    }
     async function load(){
       const revision=++loadRevision;
+      const library=win.location.hash==='#workbenches'?loadLibrary(revision):null;
       try{const result=await api('/api/workbenches');if(revision!==loadRevision)return;items=result.items;counts=result.counts;context(result.current);render();}
       catch(error){$('workbench-page-status').textContent=error.message;}
+      await library;
     }
     async function openSave({thenNew=false}={}){
       menu(false);afterSaveNew=thenNew;

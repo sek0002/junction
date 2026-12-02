@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 from html import escape
+from typing import Literal
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from fastapi import APIRouter, HTTPException
@@ -57,10 +58,15 @@ def saved_export(format, sections, factory, request, day, identifier, filename):
 
 
 @router.get('/api/build-list/exports')
-def list_exports():
+def list_exports(format:Literal['pdf','xlsx','csv'] | None=None):
     with store.connection() as db:
         initialize(db)
-        rows=db.execute('SELECT metadata,created_at FROM assembly_export_snapshots WHERE user_id=? ORDER BY created_at DESC,id DESC',(user_id(),)).fetchall()
+        query='SELECT metadata,created_at FROM assembly_export_snapshots WHERE user_id=?'
+        params=[user_id()]
+        if format:
+            query+=" AND json_extract(metadata,'$.format')=?"
+            params.append(format)
+        rows=db.execute(query+' ORDER BY created_at DESC,id DESC',params).fetchall()
     return {'items':[json.loads(row['metadata'])|{'created_at':row['created_at']} for row in rows]}
 
 
