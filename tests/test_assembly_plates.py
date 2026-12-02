@@ -117,6 +117,19 @@ class SavedAssemblyExportTests(unittest.TestCase):
         self.assertEqual(self.client.get(files+item['worksheet']).content,pdf.content)
         self.assertEqual(self.client.get(files+'download-qr.png').content,qr_png(item['download_url']))
 
+    def test_pdf_history_follows_worksheet_across_workbench_reopen(self):
+        worksheet=self.client.post('/api/worksheets',json={'scope':'build','name':'Assembly'}).json()
+        self.create('pdf')
+        bench=self.client.post('/api/workbenches',json={'name':'Saved bench'}).json()
+        self.client.post('/api/workbenches/new',json={'discard_unsaved':True})
+        self.client.post('/api/workbenches/'+bench['id']+'/open')
+        sheet,=self.client.get('/api/worksheets/library').json()['items']
+        self.assertNotEqual(sheet['id'],worksheet['id'])
+        self.create('pdf')
+        history=self.client.get('/api/build-list/exports?format=pdf').json()['items']
+        self.assertEqual({pdf['worksheet_id'] for pdf in history},{sheet['id'],worksheet['id']})
+        self.assertEqual({pdf['pdf_history_id'] for pdf in history},{sheet['pdf_history_id']})
+
     def test_export_listing_is_private_and_linked_to_current_worksheet(self):
         saved=self.client.post('/api/worksheets',json={'scope':'build','name':'Plate worksheet','notes':''});self.assertEqual(saved.status_code,200,saved.text)
         self.create('csv');listed=self.client.get('/api/build-list/exports').json()['items'][0]

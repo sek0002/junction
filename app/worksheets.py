@@ -104,8 +104,12 @@ def restore_registry(db,data,workbench_id):
     mapping={}
     for item in data.get('worksheets',[]):
         identifier=str(uuid4());mapping[item['id']]=identifier;payload=wb.checked(item['snapshot'])
-        db.execute('INSERT INTO saved_worksheets(id,user_id,workbench_id,scope,name,notes,payload,metadata,starred) VALUES(?,?,?,?,?,?,?,?,?)',
-            (identifier,user_id(),workbench_id,item['scope'],item['name'],item['notes'],wb.encode(payload),wb.encode(wb.metadata(db,payload,scope=item['scope'])),item.get('starred',False)))
+        # Restoring the same workbench recreates row IDs. Keep its immutable PDF exports linked.
+        previous=db.execute('SELECT COALESCE(pdf_history_id,id) FROM saved_worksheets '
+                            'WHERE id=? AND user_id=? AND workbench_id IS ? AND scope=?',
+                            (item['id'],user_id(),workbench_id,item['scope'])).fetchone()
+        db.execute('INSERT INTO saved_worksheets(id,user_id,workbench_id,scope,name,notes,payload,metadata,starred,pdf_history_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            (identifier,user_id(),workbench_id,item['scope'],item['name'],item['notes'],wb.encode(payload),wb.encode(wb.metadata(db,payload,scope=item['scope'])),item.get('starred',False),previous[0] if previous else None))
     return {scope:mapping[old] for scope,old in data.get('worksheet_active',{}).items() if old in mapping}
 
 
@@ -133,7 +137,7 @@ def worksheet_listing(db,workspace,scope,rows,archived=False):
 def worksheet_library():
     with store.connection() as db:
         migrate_recovered(db)
-        rows=db.execute('SELECT id,name,scope,starred,updated_at FROM saved_worksheets '
+        rows=db.execute('SELECT id,name,scope,starred,updated_at,COALESCE(pdf_history_id,id) AS pdf_history_id FROM saved_worksheets '
                         'WHERE user_id=? AND workbench_id IS ? AND archived_at IS NULL ORDER BY updated_at DESC,id',
                         (user_id(),parent(db)))
         return {'items':[dict(row)|{'starred':bool(row['starred'])} for row in rows]}

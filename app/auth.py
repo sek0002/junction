@@ -129,7 +129,10 @@ def initialize():
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,workbench_key,scope));
         CREATE INDEX IF NOT EXISTS worksheet_owner ON saved_worksheets(user_id,workbench_id,scope,archived_at);
         ''')
-        if 'starred' not in {row['name'] for row in db.execute('PRAGMA table_info(saved_worksheets)')}:
+        worksheet_columns={row['name'] for row in db.execute('PRAGMA table_info(saved_worksheets)')}
+        if 'pdf_history_id' not in worksheet_columns:
+            db.execute('ALTER TABLE saved_worksheets ADD COLUMN pdf_history_id TEXT')
+        if 'starred' not in worksheet_columns:
             db.execute('ALTER TABLE saved_worksheets ADD COLUMN starred INTEGER NOT NULL DEFAULT 0')
         if 'context_version' not in {row['name'] for row in db.execute('PRAGMA table_info(user_workspaces)')}:
             db.execute('ALTER TABLE user_workspaces ADD COLUMN context_version INTEGER NOT NULL DEFAULT 0')

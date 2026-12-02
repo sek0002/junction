@@ -29,9 +29,16 @@
 .wb-sheet-row,.wb-pdf-row{padding:9px 0;border-top:1px solid var(--line)}
 .wb-sheet-name{background:transparent;border:0;color:var(--green);font:inherit;text-align:left;padding:4px 0;overflow-wrap:anywhere}
 .wb-sheet-name:hover{text-decoration:underline}
-.wb-sheet-row small{margin-left:auto}
-.wb-star{flex-shrink:0;font-size:20px;line-height:1}
-.wb-star[aria-pressed=true]{color:var(--green)}
-.wb-pdf-row img{display:block;width:112px;height:112px;background:white;image-rendering:pixelated}
+.wb-sheet-info{display:grid;min-width:0;justify-items:start;gap:2px}
+.wb-sheet-info select{max-width:100%;min-width:0;font-size:11px}
+.wb-pdf-actions{display:inline-flex;align-items:center;gap:8px;margin-left:auto;flex-shrink:0}
+.wb-pdf-actions img{display:block;width:88px;height:88px;background:white;image-rendering:pixelated}
+.wb-pdf-actions .wb-pdf-download{color:#ab342a;display:grid;place-items:center;width:38px;height:40px}
+.wb-pdf-download svg{width:28px;height:32px}
+@media screen{[data-theme=dark] .wb-pdf-actions .wb-pdf-download{color:#ffab9e}}
+@media(max-width:540px){.wb-sheet-row,.wb-pdf-row{gap:6px}.wb-pdf-actions{gap:3px}.wb-pdf-actions img{width:72px;height:72px}}
+.wb-star{display:inline-grid;place-items:center;flex:0 0 36px;height:36px;padding:0;border:0;background:transparent;color:#53635f;font-size:24px;line-height:1}
+.wb-star[aria-pressed=true],.wb-star:hover:not(:disabled){color:#945600}
+@media screen{[data-theme=dark] .wb-star{color:var(--muted)}[data-theme=dark] .wb-star[aria-pressed=true],[data-theme=dark] .wb-star:hover:not(:disabled){color:#ffd166}}
 .wb-pdf-row>div{min-width:0;display:grid;gap:4px;overflow-wrap:anywhere}
 .wb-pdf-row a{color:var(--green)}

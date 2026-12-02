@@ -61,13 +61,16 @@ def saved_export(format, sections, factory, request, day, identifier, filename):
 def list_exports(format:Literal['pdf','xlsx','csv'] | None=None):
     with store.connection() as db:
         initialize(db)
-        query='SELECT metadata,created_at FROM assembly_export_snapshots WHERE user_id=?'
+        query="""SELECT e.metadata,e.created_at,COALESCE(w.pdf_history_id,w.id) AS pdf_history_id
+                 FROM assembly_export_snapshots e LEFT JOIN saved_worksheets w
+                 ON w.id=json_extract(e.metadata,'$.worksheet_id') AND w.user_id=e.user_id
+                 WHERE e.user_id=?"""
         params=[user_id()]
         if format:
-            query+=" AND json_extract(metadata,'$.format')=?"
+            query+=" AND json_extract(e.metadata,'$.format')=?"
             params.append(format)
-        rows=db.execute(query+' ORDER BY created_at DESC,id DESC',params).fetchall()
-    return {'items':[json.loads(row['metadata'])|{'created_at':row['created_at']} for row in rows]}
+        rows=db.execute(query+' ORDER BY e.created_at DESC,e.id DESC',params).fetchall()
+    return {'items':[json.loads(row['metadata'])|{'created_at':row['created_at'],'pdf_history_id':row['pdf_history_id']} for row in rows]}
 
 
 def snapshot(token):

@@ -34,14 +34,35 @@
     }
     const types={build:'Assembly',design:'Design',compare:'Compare',mrna:'mRNA'};
     let worksheets=[],pdfs=[],pdfLimit=12;
+    const selectedPdfs=new Map();
+    function pdfActions(item){
+      const base=new URL(item.download_url,win.location.href).pathname.replace(/\/$/,'');
+      if(!/^\/exports\/[a-zA-Z0-9_-]{32}$/.test(base))return null;
+      const actions=element('span',undefined,'wb-pdf-actions'),qrLink=element('a'),qr=element('img');
+      qr.width=88;qr.height=88;qr.loading='lazy';qr.src=base+'/files/download-qr.png';
+      qr.alt='Export QR code for '+item.worksheet;
+      qrLink.href=base;qrLink.target='_blank';qrLink.rel='noopener noreferrer';qrLink.append(qr);
+      const link=element('a',undefined,'wb-pdf-download');
+      link.href=base+'/files/'+encodeURIComponent(item.worksheet);link.download=item.worksheet;
+      link.title='Download '+item.worksheet;link.setAttribute('aria-label',link.title);
+      link.innerHTML='<svg viewBox="0 0 32 36" aria-hidden="true"><path d="M5 2h14l8 8v23H5z M19 2v9h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><rect x="2" y="16" width="28" height="13" rx="3" fill="currentColor"/><text x="16" y="25.5" text-anchor="middle" font-family="Arial,sans-serif" font-size="9" font-weight="bold" fill="var(--surface,#fff)">PDF</text></svg>';
+      actions.append(qrLink,link);return actions;
+    }
     function renderWorksheets(){
       const host=$('wb-sheets'),query=$('wb-sheet-search').value.trim().toLocaleLowerCase(),type=$('wb-sheet-type').value;
       const visible=worksheets.filter(item=>(!type||item.scope===type)&&
         (!$('wb-starred').checked||item.starred)&&item.name.toLocaleLowerCase().includes(query));
       host.replaceChildren();
       if(!visible.length)host.append(element('p',worksheets.length?'No worksheets match these filters.':'No saved worksheets in this workbench.','small muted'));
+      const bySheet=new Map();
+      for(const pdf of pdfs){
+        const key=pdf.pdf_history_id||pdf.worksheet_id;
+        if(!key)continue;
+        if(!bySheet.has(key))bySheet.set(key,[]);
+        bySheet.get(key).push(pdf);
+      }
       for(const item of visible){
-        const row=element('div',undefined,'wb-sheet-row'),star=element('button',item.starred?'★':'☆','icon-button wb-star');
+        const row=element('div',undefined,'wb-sheet-row'),star=element('button',item.starred?'★':'☆','wb-star');
         star.type='button';star.title=(item.starred?'Unstar ':'Star ')+item.name;
         star.setAttribute('aria-label','Star '+item.name);star.setAttribute('aria-pressed',String(item.starred));
         star.onclick=async()=>{
@@ -60,22 +81,34 @@
         star.dataset.id=item.id;
         const open=element('button',item.name,'wb-sheet-name');open.type='button';
         open.onclick=()=>root.JunctionWorksheetController.open(item.scope,item.id);
-        row.append(star,open,element('small',types[item.scope],'muted'));host.append(row);
+        const info=element('div',undefined,'wb-sheet-info');info.append(open,element('small',types[item.scope],'muted'));
+        row.append(star,info);
+        const exports=bySheet.get(item.pdf_history_id||item.id)||[];
+        if(exports.length){
+          const selected=exports.find(pdf=>pdf.identifier===selectedPdfs.get(item.id))||exports[0];
+          const actions=pdfActions(selected);
+          if(actions)row.append(actions);
+          if(exports.length>1){
+            const choice=element('select');choice.setAttribute('aria-label','PDF export for '+item.name);
+            exports.forEach((pdf,index)=>choice.add(new Option((index===0?'Latest · ':'')+date(pdf.created_at)+' · '+pdf.identifier.slice(-6),pdf.identifier)));
+            choice.value=selected.identifier;info.append(choice);
+            choice.onchange=()=>{
+              const pdf=exports.find(entry=>entry.identifier===choice.value),next=pdfActions(pdf);
+              if(next){row.querySelector('.wb-pdf-actions')?.remove();row.append(next);selectedPdfs.set(item.id,pdf.identifier);}
+            };
+          }
+        }
+        host.append(row);
       }
     }
     function renderPdfs(){
       const host=$('wb-pdfs');host.replaceChildren();
       if(!pdfs.length)host.append(element('p','No assembly PDFs exported yet.','small muted'));
       for(const item of pdfs.slice(0,pdfLimit)){
-        const base=new URL(item.download_url,win.location.href).pathname.replace(/\/$/,'');
-        if(!/^\/exports\/[a-zA-Z0-9_-]{32}$/.test(base))continue;
-        const row=element('article',undefined,'wb-pdf-row'),info=element('div'),qrLink=element('a');
-        const title=item.worksheet_name||'Assembly worksheet',qr=element('img');
-        qr.width=112;qr.height=112;qr.loading='lazy';qr.src=base+'/files/download-qr.png';
-        qr.alt='Export QR code for '+item.worksheet;qrLink.href=base;qrLink.target='_blank';qrLink.rel='noopener noreferrer';qrLink.append(qr);
-        const pdf=element('a','Download PDF');pdf.href=base+'/files/'+encodeURIComponent(item.worksheet);pdf.setAttribute('aria-label','Download '+item.worksheet);
-        info.append(element('strong',title),element('small',date(item.created_at)||item.date,'muted'),
-          element('small',item.worksheet,'muted'),pdf);row.append(qrLink,info);host.append(row);
+        const actions=pdfActions(item);if(!actions)continue;
+        const row=element('article',undefined,'wb-pdf-row'),info=element('div');
+        info.append(element('strong',item.worksheet_name||'Assembly worksheet'),element('small',date(item.created_at)||item.date,'muted'),
+          element('small',item.worksheet,'muted'));row.append(info,actions);host.append(row);
       }
       if(pdfs.length>pdfLimit){
         const more=element('button','Show more PDFs','secondary compact');more.type='button';
@@ -91,7 +124,7 @@
       };
       await Promise.all([
         loadSection('/api/worksheets/library','wb-sheets',items=>{worksheets=items;renderWorksheets();}),
-        loadSection('/api/build-list/exports?format=pdf','wb-pdfs',items=>{pdfs=items;renderPdfs();})
+        loadSection('/api/build-list/exports?format=pdf','wb-pdfs',items=>{pdfs=items;renderPdfs();renderWorksheets();})
       ]);
     }
     async function load(){
