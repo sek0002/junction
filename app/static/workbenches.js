@@ -33,7 +33,7 @@
       }
     }
     const types={build:'Assembly',design:'Design',compare:'Compare',mrna:'mRNA'};
-    let worksheets=[],pdfs=[],pdfLimit=12;
+    let worksheets=[],pdfs=[];
     const selectedPdfs=new Map();
     function pdfActions(item){
       const base=new URL(item.download_url,win.location.href).pathname.replace(/\/$/,'');
@@ -101,30 +101,19 @@
         host.append(row);
       }
     }
-    function renderPdfs(){
-      const host=$('wb-pdfs');host.replaceChildren();
-      if(!pdfs.length)host.append(element('p','No assembly PDFs exported yet.','small muted'));
-      for(const item of pdfs.slice(0,pdfLimit)){
-        const actions=pdfActions(item);if(!actions)continue;
-        const row=element('article',undefined,'wb-pdf-row'),info=element('div');
-        info.append(element('strong',item.worksheet_name||'Assembly worksheet'),element('small',date(item.created_at)||item.date,'muted'),
-          element('small',item.worksheet,'muted'));row.append(info,actions);host.append(row);
-      }
-      if(pdfs.length>pdfLimit){
-        const more=element('button','Show more PDFs','secondary compact');more.type='button';
-        more.onclick=()=>{pdfLimit+=12;renderPdfs();};host.append(more);
-      }
-    }
     for(const id of ['wb-sheet-search','wb-sheet-type','wb-starred'])
       $(id).addEventListener(id==='wb-sheet-search'?'input':'change',renderWorksheets);
     async function loadLibrary(revision){
-      const loadSection=async(url,host,apply)=>{
-        try{const result=await api(url);if(revision===loadRevision)apply(result.items);}
-        catch(error){if(revision===loadRevision)$(host).textContent=error.message;}
-      };
+      let sheetsReady=false;
       await Promise.all([
-        loadSection('/api/worksheets/library','wb-sheets',items=>{worksheets=items;renderWorksheets();}),
-        loadSection('/api/build-list/exports?format=pdf','wb-pdfs',items=>{pdfs=items;renderPdfs();renderWorksheets();})
+        api('/api/worksheets/library').then(data=>{
+          if(revision!==loadRevision)return;
+          worksheets=data.items;sheetsReady=true;renderWorksheets();
+        }).catch(error=>{if(revision===loadRevision)$('wb-sheets').textContent=error.message;}),
+        api('/api/build-list/exports?format=pdf').then(data=>{
+          if(revision!==loadRevision)return;
+          pdfs=data.items;if(sheetsReady)renderWorksheets();
+        }).catch(error=>{if(revision===loadRevision)notify('Could not load worksheet PDFs. '+error.message);})
       ]);
     }
     async function load(){
