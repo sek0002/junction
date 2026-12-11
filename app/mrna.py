@@ -20,6 +20,7 @@ from . import database as store
 from .auth import user_id
 from .mrna_restrictions import canonical_names, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
+from .mrna_promotion import default_name, promote
 from .mrna_history import (
     BLOCK_NO_CODONS, match, settings_differences, stored_donors, substitution_block, translate)
 
@@ -760,6 +761,39 @@ def promoted_rows(db, sequences):
             if optimised:
                 promoted.add(dna)
     return found
+
+
+class PromoteRequest(BaseModel):
+    # Identifies a donor; it never supplies one. The DNA and its provenance come
+    # from the user's own stored worksheets.
+    worksheet_id: str = Field(min_length=1, max_length=100)
+    dna: str = Field(min_length=1, max_length=200000)
+    fragment_id: int | None = None
+    name: str = Field('', max_length=1000)
+
+    @field_validator('dna')
+    @classmethod
+    def tidy(cls, value):
+        return ''.join(value.split()).upper()
+
+
+@router.post('/promote')
+def promote_donor(payload: PromoteRequest):
+    """Add one of this user's own optimised donors to the shared fragment library."""
+    owner = user_id()
+    with store.connection() as db:
+        # Take the write lock first so two promotions of one DNA cannot both insert.
+        db.execute('BEGIN IMMEDIATE')
+        donor = next((item for item in stored_donors(db, owner)
+                      if item['source']['worksheet_id'] == payload.worksheet_id
+                      and item['dna'] == payload.dna
+                      and item['fragment_id'] == payload.fragment_id), None)
+        if donor is None:
+            raise HTTPException(404, 'No optimised version like this is saved in your worksheets.')
+        result = promote(db, donor, payload.name.strip() or default_name(donor))
+        row = db.execute('SELECT plate_id,well,location FROM fragments WHERE id=?', (result['id'],)).fetchone()
+    return {'fragment': {'id': result['id'], 'name': result['name'], 'created': result['created'],
+                         'plate_id': row['plate_id'], 'well': row['well'], 'location': row['location']}}
 
 
 def substitution_for(donor, hit, indexes, spans, ends):
