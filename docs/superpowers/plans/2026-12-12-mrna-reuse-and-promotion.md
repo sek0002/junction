@@ -74,6 +74,12 @@ only, which is what the spec's sequencing assigns it.
 - **A user without `can_upload`** reaching the promotion endpoint directly.
   It answers 403 and writes nothing, and the page's promote buttons are
   disabled rather than hidden. Covered in Tasks 4 and 7.
+- **A worksheet holding several optimised candidates of one fragment** —
+  the ordinary case, since a batch runs up to three candidates per record.
+  They collapse into one entry whose versions the user can tell apart,
+  never into several cards that render identically. Covered in Task 3,
+  found in live use against part 1. Part 1's fixtures were all single-row
+  worksheets, so no existing test exercises it.
 
 ---
 
@@ -272,15 +278,44 @@ git commit -m "feat: decide whether an optimised donor fits an assembly chip"
 - Consumes: `interior_codons`, `substitution_block` from Task 2;
   `cds_slice` from Task 1.
 - Produces: each `reuse` entry in the `POST /api/mrna/reuse` response gains
-  - `'dna': str` — the full optimised donor DNA, for an assembly swap;
-  - `'cds_slice': str` — the matched region's DNA in CDS orientation;
   - `'worksheet_id': int | None` — from the entry's `source`, so a promotion
     request can name the donor without the client reassembling it;
   - `'substitute': {'kind': 'assembly', 'fragment_index': int}
     | {'kind': 'sequence', 'fragment_index': None} | None`;
   - `'substitute_blocked': str | None` — one of Task 2's reasons, or
     `'This region spans more than one donor fragment.'` when the match
-    overlaps several chips.
+    overlaps several chips;
+  - `'versions': [{'dna': str, 'cds_slice': str, 'changed_nt': int,
+    'candidate_name': str, 'promoted': object | None}]` — never empty,
+    ordered by `changed_nt` ascending then `candidate_name`.
+
+**Why `versions` is a list, and the defect it fixes.** A saved worksheet
+holds several optimised *candidates* of the same fragment. `build_index`
+deduplicates on `(fragment_id, dna)` — correctly, they are different DNA —
+so one fragment yields several donors with the same `protein`, and `match()`
+returns a hit for each. Every field the hover card renders
+(`fragment_name`, `organism`, `objective`, `codons`, `state`, `differences`,
+`source`, `promoted`) is identical across them, so the user sees a stack of
+byte-identical cards and cannot tell why there are several or which one they
+would get. On the deployed server one fragment shows four. The fields that
+*do* differ — `dna`, `changed_nt`, `candidate_name` — are stored by the
+index and reach nothing.
+
+So the endpoint collapses hits that would render identically into one entry
+carrying its candidates. The collapse key is **every entry-level field**:
+`(fragment_id, fragment_name, cds_start, cds_end, organism, objective,
+state, tuple(differences), source['worksheet_id'], substitute,
+substitute_blocked)`. Keying on all of them, rather than a chosen subset, is
+what makes the user-visible rule true by construction: **no two entries can
+differ only in something the card does not show.** Two candidates optimised
+under different settings, or fitting the assembly differently, still get
+their own entries — those are distinctions the user must see.
+
+`substitute` and `substitute_blocked` stay entry-level because optimisation
+preserves a donor's length and overhangs, so every candidate of one fragment
+fits identically; a pathological worksheet where they do not simply forms a
+second entry, with no special case anywhere. `promoted` is per candidate,
+since it resolves on that candidate's `dna`.
 - Also produces: `input_coding` returns a third value, `ends`, a list
   parallel to `spans` holding `{'left_overhang', 'right_overhang',
   'length'}` per fragment from `prepare_assembly`'s `_result['fragments']`
@@ -312,9 +347,10 @@ class SubstitutionTests(ReuseEndpointTests):
         entry = self.lookup(PLAIN_CDS, assembly=assembly(PLAIN_CDS))['reuse'][0]
         self.assertEqual(entry['substitute']['kind'], 'assembly')
         self.assertIsNone(entry['substitute_blocked'])
-        self.assertEqual(len(entry['cds_slice']), entry['cds_end']-entry['cds_start']+1)
-        self.assertIn(entry['cds_slice'], PLAIN_CDS)
-        self.assertTrue(entry['dna'])
+        version = entry['versions'][0]
+        self.assertEqual(len(version['cds_slice']), entry['cds_end']-entry['cds_start']+1)
+        self.assertIn(version['cds_slice'], PLAIN_CDS)
+        self.assertTrue(version['dna'])
 
     def test_a_pasted_cds_always_substitutes(self):
         self.save_worksheet_with_donor()
@@ -327,6 +363,34 @@ class SubstitutionTests(ReuseEndpointTests):
         entry = self.lookup(PLAIN_CDS, assembly=single_donor_assembly(PLAIN_CDS))['reuse'][0]
         self.assertIsNone(entry['substitute'])
         self.assertTrue(entry['substitute_blocked'])
+
+
+class CandidateTests(ReuseEndpointTests):
+    def test_candidates_of_one_fragment_become_one_entry(self):
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(PLAIN_CDS, name='Design 1'),
+            optimised_row(SYNONYMOUS_CDS, name='Design 2')]))
+        [entry] = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1]
+        self.assertEqual(len(entry['versions']), 2)
+        self.assertEqual(len({v['dna'] for v in entry['versions']}), 2)
+        self.assertEqual([v['candidate_name'] for v in entry['versions']],
+                         sorted(v['candidate_name'] for v in entry['versions']))
+
+    def test_differing_settings_stay_separate_entries(self):
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(PLAIN_CDS, organism='homo-sapiens'),
+            optimised_row(SYNONYMOUS_CDS, organism='mus-musculus')]))
+        entries = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1]
+        self.assertEqual(len(entries), 2)
+
+    def test_no_two_entries_are_indistinguishable_on_the_card(self):
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(PLAIN_CDS, name='Design 1'),
+            optimised_row(SYNONYMOUS_CDS, name='Design 2')]))
+        shown = [(e['fragment_name'], e['cds_start'], e['cds_end'], e['organism'],
+                  e['objective'], e['state'], tuple(e['differences']),
+                  e['source']['worksheet_id']) for e in self.lookup(PLAIN_CDS)['reuse']]
+        self.assertEqual(len(shown), len(set(shown)))
 
 
 class PromotedRowTests(ReuseEndpointTests):
@@ -344,10 +408,26 @@ class PromotedRowTests(ReuseEndpointTests):
         self.assertEqual(self.lookup(PLAIN_CDS)['reuse'][0]['promoted']['id'], promoted)
 ```
 
-`lookup(sequence, **extra)`, `save_worksheet_with_donor()`,
-`insert_fragment(**columns)` and `single_donor_assembly(cds)` are helpers on
-the existing `ReuseEndpointTests`; `DONOR_DNA` is the first donor's `dna`
-from `build_index(worksheet_payload(rows=[optimised_row()]))`.
+`lookup(sequence, **extra)`, `save_worksheet(payload)`,
+`save_worksheet_with_donor()`, `insert_fragment(**columns)` and
+`single_donor_assembly(cds)` are helpers on the existing
+`ReuseEndpointTests`; `DONOR_DNA` is the first donor's `dna` from
+`build_index(worksheet_payload(rows=[optimised_row()]))`.
+
+`SYNONYMOUS_CDS` goes in `tests/test_mrna_history.py` beside `PLAIN_CDS`:
+the same protein, different DNA, built by swapping third codon positions in
+`UNIT`'s **interior** codons only. Leave the first and last codon of each
+donor's share alone — the fixture's `assembly()` cuts its overhangs out of
+the CDS itself, so a swap near a junction would change the overhangs and
+the frame `prepare_assembly` detects, and the test would then be measuring
+the fixture rather than the collapse. Assert
+`translate(SYNONYMOUS_CDS) == translate(PLAIN_CDS)` and
+`SYNONYMOUS_CDS != PLAIN_CDS` in the fixture's own test, so a later edit
+cannot quietly break the premise.
+
+Every part-1 test used a single-row worksheet, which is why none of them
+caught the duplicate cards. Any test for this behaviour must build a
+payload with two or more optimised rows for the same input.
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -674,13 +754,17 @@ git commit -m "feat: mark optimised fragment families on the Fragments page"
 - Produces, added to the existing `JunctionMRNAReuse` export, all pure:
   - `panelHtml(entries, {canPromote}) -> string` — one `<li>` per entry
     carrying `data-reuse-index`, the existing `cardHtml(entry)`, and the
-    actions.
-  - `substituteSequence(sequence, entry) -> string` — splices
-    `entry.cds_slice` into `[cds_start, cds_end]`, 1-based inclusive; throws
-    `Error('This region no longer matches the sequence.')` when the lengths
-    disagree or the range falls outside.
-  - `substituteAssembly(assembly, entry) -> object` — a copy whose
-    `fragments[entry.substitute.fragment_index].sequence` is `entry.dna`;
+    actions; when the entry holds more than one version, a `<select>`
+    carrying `data-reuse-version` with one option per version, labelled by
+    its `candidate_name` and `changed_nt`.
+  - `versionLabel(version) -> string` — `'<candidate name> · <n> nt changed'`,
+    the one thing that tells two candidates of a fragment apart.
+  - `substituteSequence(sequence, entry, version) -> string` — splices
+    `version.cds_slice` into `[entry.cds_start, entry.cds_end]`, 1-based
+    inclusive; throws `Error('This region no longer matches the sequence.')`
+    when the lengths disagree or the range falls outside.
+  - `substituteAssembly(assembly, entry, version) -> object` — a copy whose
+    `fragments[entry.substitute.fragment_index].sequence` is `version.dna`;
     throws the same way when there is no assembly substitution.
   - `parseRanges(text) -> [[start, end], ...]` — the "Preserve CDS regions"
     field, throwing `Error('Preserved regions must look like 1-60, 301-360.')`,
@@ -707,20 +791,32 @@ itself is private and promotion is the one action that is not.
 - [ ] **Step 1: Write the failing test**
 
 ```js
-const entry = { ...base, cds_start: 4, cds_end: 12, cds_slice: 'CCCGGGTTT',
-  dna: 'AAACCCGGGTTTAAA', substitute: { kind: 'sequence', fragment_index: null },
-  substitute_blocked: null };
+const version = { dna: 'AAACCCGGGTTTAAA', cds_slice: 'CCCGGGTTT',
+  changed_nt: 6, candidate_name: 'Design 1', promoted: null };
+const entry = { ...base, cds_start: 4, cds_end: 12, versions: [version],
+  substitute: { kind: 'sequence', fragment_index: null }, substitute_blocked: null };
 
 test('splicing replaces exactly the matched codons', () => {
-  assert.equal(substituteSequence('ATGAAAAAAAAATAA', entry), 'ATGCCCGGGTTTTAA');
+  assert.equal(substituteSequence('ATGAAAAAAAAATAA', entry, version), 'ATGCCCGGGTTTTAA');
 });
 test('a region that no longer fits is refused, not silently moved', () => {
-  assert.throws(() => substituteSequence('ATGAAA', entry), /no longer matches/);
+  assert.throws(() => substituteSequence('ATGAAA', entry, version), /no longer matches/);
 });
 test('an assembly substitution replaces only its own donor', () => {
   const made = substituteAssembly({ fragments: [{ sequence: 'AAA' }, { sequence: 'TTT' }] },
-    { ...entry, substitute: { kind: 'assembly', fragment_index: 1 } });
-  assert.deepEqual(made.fragments.map(f => f.sequence), ['AAA', entry.dna]);
+    { ...entry, substitute: { kind: 'assembly', fragment_index: 1 } }, version);
+  assert.deepEqual(made.fragments.map(f => f.sequence), ['AAA', version.dna]);
+});
+test('several candidates are offered as a choice, not as identical cards', () => {
+  const second = { ...version, dna: 'AAACCAGGGTTTAAA', cds_slice: 'CCAGGGTTT',
+    changed_nt: 9, candidate_name: 'Design 2' };
+  const html = panelHtml([{ ...entry, versions: [version, second] }], { canPromote: true });
+  assert.match(html, /data-reuse-version/);
+  assert.match(html, /Design 1/); assert.match(html, /Design 2/);
+  assert.notEqual(versionLabel(version), versionLabel(second));
+});
+test('a single candidate needs no chooser', () => {
+  assert.doesNotMatch(panelHtml([entry], { canPromote: true }), /data-reuse-version/);
 });
 test('ranges round-trip and merge', () => {
   assert.deepEqual(parseRanges('1-60, 301-360'), [[1, 60], [301, 360]]);
@@ -767,7 +863,7 @@ test('panel markup escapes hostile text', () => {
 Run: `node --test tests/test_mrna_reuse.cjs`
 Expected: FAIL — `substituteSequence` is not a function
 
-- [ ] **Step 3: Implement the eight functions in `app/static/mrna-reuse.js`**
+- [ ] **Step 3: Implement the ten functions in `app/static/mrna-reuse.js`**
 
 Pure functions only; no DOM access, so the module stays testable under
 `node --test`. Escape every interpolated value with the module's existing
@@ -799,8 +895,9 @@ git commit -m "feat: add reuse substitution and promotion to the browser module"
 - Test: `tests/test_mrna_reuse.cjs`
 
 **Interfaces:**
-- Consumes: `panelHtml`, `substituteSequence`, `substituteAssembly`,
-  `parseRanges`, `formatRanges`, `addRange`, `complementRanges` from Task 6.
+- Consumes: `panelHtml`, `versionLabel`, `substituteSequence`,
+  `substituteAssembly`, `parseRanges`, `formatRanges`, `addRange`,
+  `complementRanges` from Task 6.
 - Produces:
   - `assemblyCards(record, reuse)` adds `data-reuse-actionable="true"` to a
     chip holding at least one entry whose `substitute` is set, so the chip
@@ -821,16 +918,19 @@ it say; clicking opens the panel.
 
 - A click on `[data-fragment-index]` or a band segment opens the panel with
   `panelHtml(entries, {canPromote: win.JunctionAccount.allowed('can_upload')})`.
-- `[data-reuse-apply]`: for a pasted CDS, set the record's sequence to
-  `substituteSequence(record.sequence, entry)`. For an assembly, build
-  `substituteAssembly(record.assembly, entry)`, POST it to
+- `[data-reuse-apply]`: the chosen version is the entry's
+  `[data-reuse-version]` selection, or its single version. For a pasted CDS,
+  set the record's sequence to `substituteSequence(record.sequence, entry,
+  version)`. For an assembly, build `substituteAssembly(record.assembly,
+  entry, version)`, POST it to
   `/api/mrna/assembly/preview`, and on success take the returned `assembly`
   and `sequence`; on failure show the endpoint's message in the panel and
   change nothing. Then `record.preserve =
   formatRanges(addRange(parseRanges(record.preserve), [entry.cds_start,
   entry.cds_end]))`, re-render, and `save()`.
 - `[data-reuse-promote]`: POST `/api/mrna/promote` with the entry's
-  `worksheet_id`, `fragment_id` and `dna` and the name from the panel's
+  `worksheet_id` and `fragment_id`, the chosen version's `dna`, and the
+  name from the panel's
   editable name field, then refresh the reuse lookup so `promoted` fills in.
   *Promote and add to assemble* does the same and then calls
   `fragmentBuilder.add` with the returned fragment.
