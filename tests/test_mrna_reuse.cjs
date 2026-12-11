@@ -159,7 +159,7 @@ test('a band says its state in words, not only in colour', () => {
 
 /* Reuse actions: substituting a donor, choosing a version, promoting to the library. */
 const { panelHtml, versionLabel, substituteSequence, substituteAssembly, parseRanges,
-  formatRanges, addRange, complementRanges, promoteConfirmation } = require('../app/static/mrna-reuse.js');
+  formatRanges, addRange, removeRange, complementRanges, promoteConfirmation } = require('../app/static/mrna-reuse.js');
 
 const version = { dna: 'AAACCCGGGTTTAAA', cds_slice: 'CCCGGGTTT', changed_nt: 6,
   input_name: 'mB7H3-mCD28z', candidate_name: 'mB7H3-mCD28z / CAI 1', promoted: null };
@@ -173,11 +173,11 @@ test('splicing replaces exactly the matched codons', () => {
   assert.equal(substituteSequence('ATGAAAAAAAAATAA', entry, version), 'ATGCCCGGGTTTTAA');
 });
 test('a region that no longer fits is refused, not silently moved', () => {
-  assert.throws(() => substituteSequence('ATGAAA', entry, version), /no longer matches/);
+  assert.throws(() => substituteSequence('ATGAAA', entry, version), /no longer lines up/);
 });
 test('a slice of the wrong length is refused', () => {
   assert.throws(() => substituteSequence('ATGAAAAAAAAATAA', entry, { ...version, cds_slice: 'CCC' }),
-    /no longer matches/);
+    /no longer lines up/);
 });
 test('an assembly substitution replaces only its own donor', () => {
   const input = { fragments: [{ sequence: 'AAA' }, { sequence: 'TTT' }] };
@@ -188,9 +188,9 @@ test('an assembly substitution replaces only its own donor', () => {
 });
 test('an assembly substitution needs an assembly substitute', () => {
   assert.throws(() => substituteAssembly({ fragments: [{ sequence: 'AAA' }] }, entry, version),
-    /no longer matches/);
+    /no longer lines up/);
   assert.throws(() => substituteAssembly({ fragments: [{ sequence: 'AAA' }] },
-    { ...entry, substitute: { kind: 'assembly', fragment_index: 4 } }, version), /no longer matches/);
+    { ...entry, substitute: { kind: 'assembly', fragment_index: 4 } }, version), /no longer lines up/);
 });
 test('several candidates are offered as a choice, not as identical cards', () => {
   const html = panelHtml([{ ...entry, versions: [version, second] }], { canPromote: true });
@@ -303,4 +303,126 @@ test('the library place of a stock is readable on its own', () => {
   const { placeOf } = require('../app/static/mrna-reuse.js');
   assert.equal(placeOf({ id: 7, plate_id: 'P3', well: 'B4', location: 'Freezer 2' }), 'Freezer 2 · P3 / B4');
   assert.equal(placeOf(placed), 'Location not set');
+});
+
+/* In "only these regions" the field is the optimise list, so reusing a region
+   takes it out of that list. The same two buttons write it in both modes. */
+test('a range can be taken back out of a set', () => {
+  assert.deepEqual(removeRange([[1, 60]], [10, 30]), [[1, 9], [31, 60]]);
+  assert.deepEqual(removeRange([[1, 60]], [1, 60]), []);
+  assert.deepEqual(removeRange([[1, 60]], [70, 90]), [[1, 60]]);
+  assert.deepEqual(removeRange([[5, 20]], [1, 10]), [[11, 20]]);
+  assert.deepEqual(removeRange([], [1, 9]), []);
+});
+test('taking a range out spans every set it overlaps and leaves the rest', () => {
+  assert.deepEqual(removeRange([[1, 20], [31, 60]], [15, 40]), [[1, 14], [41, 60]]);
+  assert.deepEqual(removeRange([[31, 60], [1, 20]], [100, 120]), [[1, 20], [31, 60]]);
+});
+
+const fs = require('node:fs'), vm = require('node:vm');
+const mrnaSource = fs.readFileSync('app/static/mrna.js', 'utf8');
+// The panel's two write paths, run as the page defines them.
+const writePaths = mrnaSource.slice(mrnaSource.indexOf("  const GONE='"),
+  mrnaSource.indexOf('  reusePanel.addEventListener('));
+const Reuse = require('../app/static/mrna-reuse.js');
+
+function panelActions(record, entries = []) {
+  const said = [], closed = [], rendered = [], saved = [];
+  const context = vm.createContext({
+    reuseApi: () => Reuse,
+    normalize: text => String(text).replace(/\s/g, '').toUpperCase().replace(/U/g, 'T'),
+    reuseStatus: message => said.push(message),
+    chosenVersion: (item, which) => which.versions[0],
+    reusePanelRecord: record,
+    reuseEntries: { [record.id]: entries },
+    closeReusePanel: () => closed.push(true),
+    renderRecords: () => rendered.push(true),
+    save: () => saved.push(true),
+    request: async () => { throw Error('No request belongs on this path.'); },
+    post: body => body,
+  });
+  vm.runInContext(writePaths, context);
+  return { context, said, closed, saved };
+}
+
+const pasted = extra => ({ id: 'input-1', name: 'Sequence 1', kind: 'nucleotide',
+  sequence: 'ATGAAAAAAAAATAA', group: 'Multiplex 1', custom_utrs: false,
+  preserve: '', preserve_mode: 'whole', ...extra });
+const reusableAt = (start, end) => ({ ...entry, cds_start: start, cds_end: end });
+
+test('reusing a donor preserves its region when the whole CDS is optimised', async () => {
+  const record = pasted();
+  const { context, saved } = panelActions(record, [entry]);
+  await context.applyReuse(entry, {}, {});
+  assert.equal(record.sequence, 'ATGCCCGGGTTTTAA');
+  assert.equal(record.preserve, '4-12');
+  assert.equal(saved.length, 1);
+});
+test('reusing a donor takes its region out of the optimise list in regions mode', async () => {
+  const record = pasted({ preserve: '1-60', preserve_mode: 'regions' });
+  const { context, said } = panelActions(record, [entry]);
+  await context.applyReuse(entry, {}, {});
+  assert.equal(record.sequence, 'ATGCCCGGGTTTTAA');
+  // The DNA just reused must not be the next run's to overwrite.
+  assert.equal(record.preserve, '1-3, 13-60');
+  assert.deepEqual(said, ['']);
+});
+test('locking every reusable region adds them all when the whole CDS is optimised', () => {
+  const record = pasted();
+  const { context } = panelActions(record,
+    [reusableAt(4, 12), reusableAt(20, 30), { ...reusableAt(40, 50), substitute: null }]);
+  context.lockReusableRegions();
+  assert.equal(record.preserve, '4-12, 20-30');
+});
+test('locking every reusable region removes them from the optimise list in regions mode', () => {
+  const record = pasted({ preserve: '1-60', preserve_mode: 'regions' });
+  const { context } = panelActions(record,
+    [reusableAt(4, 12), reusableAt(20, 30), { ...reusableAt(40, 50), substitute: null }]);
+  context.lockReusableRegions();
+  assert.equal(record.preserve, '1-3, 13-19, 31-60');
+});
+test('locking says so rather than writing nothing when no region can be reused', () => {
+  const record = pasted({ preserve: '7-9' });
+  const { context, said, closed } = panelActions(record, [{ ...reusableAt(4, 12), substitute: null }]);
+  context.lockReusableRegions();
+  assert.equal(record.preserve, '7-9');
+  assert.match(said[0], /can be reused/);
+  assert.equal(closed.length, 0);
+});
+
+/* What the batch is actually sent, in each Optimise mode. */
+const batchPayload = mrnaSource.slice(mrnaSource.indexOf('  function payload(mode){'),
+  mrnaSource.indexOf('  function switchTab('));
+
+function payloadFor(record) {
+  const context = vm.createContext({
+    reuseApi: () => Reuse,
+    normalize: text => String(text).replace(/\s/g, '').toUpperCase().replace(/U/g, 'T'),
+    validateEnzymeInput: () => {},
+    parameters: () => ({}),
+    recordParameters: () => null,
+    value: () => false,
+    n: () => null,
+    parameterPresets: [],
+    presetSelection: '',
+    records: [record],
+  });
+  vm.runInContext(batchPayload, context);
+  return () => context.payload('design').records[0];
+}
+
+test('the whole-CDS mode sends the regions the field names', () => {
+  const sent = payloadFor(pasted({ preserve: '4-12' }))();
+  assert.deepEqual(sent.preserve_regions, [[4, 12]]);
+});
+test('regions mode sends everything the named regions leave out', () => {
+  const sent = payloadFor(pasted({ preserve: '4-12', preserve_mode: 'regions' }))();
+  assert.deepEqual(sent.preserve_regions, [[1, 3], [13, 15]]);
+});
+// An empty field there means "optimise nothing", which would run the batch and
+// change not one codon, so it is refused rather than run.
+test('regions mode refuses an empty field instead of optimising nothing', () => {
+  assert.throws(payloadFor(pasted({ preserve: '  ', preserve_mode: 'regions' })),
+    /region to optimise/);
+  assert.throws(payloadFor(pasted({ preserve: '', preserve_mode: 'regions' })), /Sequence 1/);
 });

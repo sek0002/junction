@@ -92,7 +92,7 @@
   // library is not. This one sentence is shared by the panel and the confirmation
   // so the two can never disagree about what promotion does.
   const SHARED='adds this sequence to the library everyone shares';
-  const MISMATCH='This region no longer matches the sequence.';
+  const MISMATCH='This region no longer lines up with the sequence.';
   const RANGE_ERROR='Preserved regions must look like 1-60, 301-360.';
 
   // The candidate name carries both the parent construct and the strategy, so it
@@ -150,6 +150,17 @@
 
   const addRange=(ranges,range)=>merged([...(ranges||[]),range]);
 
+  // The counterpart: in "only these regions" the field lists what may change, so
+  // a region that has just been reused has to leave that list rather than join it.
+  function removeRange(ranges,[start,end]){
+    const out=[];
+    for(const [from,to] of merged(ranges)){
+      if(from<start)out.push([from,Math.min(to,start-1)]);
+      if(to>end)out.push([Math.max(from,end+1),to]);
+    }
+    return out.filter(([from,to])=>to>=from);
+  }
+
   function complementRanges(ranges,length){
     const total=Number(length)||0,out=[];
     let next=1;
@@ -201,5 +212,5 @@
 
   return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,placeOf,
     panelHtml,versionLabel,substituteSequence,substituteAssembly,parseRanges,formatRanges,
-    addRange,complementRanges,promoteConfirmation};
+    addRange,removeRange,complementRanges,promoteConfirmation};
 });

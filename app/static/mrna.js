@@ -233,12 +233,15 @@
   // be told "settings differ" in colour alone. It is drawn one entry at a time
   // so a segment knows which entry it stands for and can open that entry's
   // actions; a segment with nothing to offer stays inert.
+  // What a band segment stands for, in one form the markup and the panel's
+  // lookup both use, so a repainted segment can be recognised as the same one.
+  const reuseKey=entry=>[entry.fragment_id??'',entry.cds_start,entry.cds_end].join(':');
   function bandInner(record){const length=normalize(record.sequence).length;
    return (reuseEntries[record.id]||[]).map((entry,index)=>{
     const [b]=reuseApi().bands([entry],length);
     if(!b)return '';
     const says='Bases '+b.start+'–'+b.end+' · '+b.label,usable=Boolean(entry.substitute),tag=usable?'button':'span';
-    const action=usable?` type="button" data-reuse-entry="${index}" data-reuse-actionable="true" aria-haspopup="dialog" aria-expanded="false"`:'';
+    const action=usable?` type="button" data-reuse-entry="${index}" data-reuse-key="${escape(reuseKey(entry))}" data-reuse-actionable="true" aria-haspopup="dialog" aria-expanded="false"`:'';
     return `<${tag}${action} data-reuse-state="${escape(b.state)}" style="left:${b.percent_start.toFixed(3)}%;width:${b.percent_width.toFixed(3)}%" title="${escape(says)}"><span aria-hidden="true">${escape(b.glyph)}</span><span class="sr-only">${escape(says)}</span></${tag}>`;
    }).join('');}
   function bandHtml(record){const inner=record.assembly?'':bandInner(record);return `<div class="mrna-reuse-band" data-reuse-band ${inner?'':'hidden'}>${inner}</div>`;}
@@ -248,7 +251,13 @@
     for(const chip of article.querySelectorAll('[data-fragment-index]')){const entries=(reuseByRecord[record.id]||{})[Number(chip.dataset.fragmentIndex)]||[];const state=reuseApi().stateFor(entries),mark=reuseApi().markerFor(state);chip.dataset.reuseState=state;
      if(entries.some(entry=>entry&&entry.substitute)){chip.dataset.reuseActionable='true';chip.setAttribute('aria-haspopup','dialog');if(!chip.hasAttribute('aria-expanded'))chip.setAttribute('aria-expanded','false');}
      else{delete chip.dataset.reuseActionable;chip.removeAttribute('aria-haspopup');chip.removeAttribute('aria-expanded');}const marker=chip.querySelector('.mrna-reuse-marker');if(marker){marker.dataset.reuseState=state;marker.innerHTML=`<span aria-hidden="true">${escape(mark.glyph)}</span><span class="sr-only">${escape(mark.label)}</span>`;}}
-    const band=article.querySelector('[data-reuse-band]');if(band){const inner=record.assembly?'':bandInner(record);band.innerHTML=inner;band.hidden=!inner;}}}
+    const band=article.querySelector('[data-reuse-band]');if(band){const inner=record.assembly?'':bandInner(record);
+     // Unlike a chip, a segment is not repainted but replaced, and it may be
+     // the node the panel is anchored to. The panel follows it to its new node
+     // rather than closing and taking what it was saying with it.
+     const anchored=band.contains(reusePanelAnchor)?reusePanelAnchor.dataset.reuseKey??null:null;
+     band.innerHTML=inner;band.hidden=!inner;
+     if(anchored!==null)adoptBandAnchor(band,anchored);}}}
   function scheduleReuse(){clearTimeout(reuseTimer);reuseTimer=setTimeout(refreshReuse,700);}
   async function refreshReuse(){
    // A protein input is not nucleotide text: normalize's U->T would rewrite it,
@@ -278,6 +287,16 @@
    const below=rect.bottom+9,above=rect.top-height-9;
    reusePanel.style.left=Math.max(12,Math.min(rect.left,win.innerWidth-width-12))+'px';
    reusePanel.style.top=Math.max(12,Math.min(below+height<=win.innerHeight-12?below:above,win.innerHeight-height-12))+'px';
+  }
+  // A background lookup repaints the band under an open panel; the panel is
+  // handed the segment that replaced its anchor, and closes only if the region
+  // it was opened on has genuinely gone.
+  function adoptBandAnchor(band,key){
+   const segment=[...band.children].find(node=>node.dataset.reuseKey===key);
+   if(!segment){closeReusePanel();return;}
+   reusePanelAnchor=segment;
+   segment.setAttribute('aria-expanded','true');
+   positionReusePanel();
   }
   function closeReusePanel(restoreFocus=false){
    const anchor=reusePanelAnchor;
@@ -316,7 +335,7 @@
   // the new answer rather than left holding the old one.
   function refreshReusePanel(){
    if(!reusePanelLookup)return;
-   const said=$('reuse-status').textContent;
+   const said=$('reuse-status').textContent,held=reusePanel.contains(doc.activeElement);
    // What the user has already chosen or typed is theirs: a lookup landing
    // underneath them must not quietly reset the version they picked.
    const kept=[...$('reuse-items').querySelectorAll('[data-reuse-index]')].map(item=>({
@@ -334,6 +353,9 @@
     const name=item.querySelector('[data-reuse-name]');
     if(name&&saved.name)name.value=saved.name;});
    reuseStatus(said);positionReusePanel();
+   // Rebuilding the items throws away the button that was focused, and focus
+   // with it; it comes back to the panel rather than falling to the page.
+   if(held&&!reusePanel.contains(doc.activeElement))$('reuse-close').focus({preventScroll:true});
   }
   // The chosen version is the chooser's selection, or the only one on offer.
   function chosenVersion(item,entry){
@@ -341,6 +363,11 @@
    return versions[chooser?Number(chooser.value):0]||null;
   }
   const GONE='This optimised version is no longer available. Close the panel and try again.';
+  // The field means the opposite thing in each mode: "the whole CDS" preserves
+  // what it names, "only these regions" optimises it. A region being reused is
+  // one the next run must leave alone either way.
+  const withReused=(record,ranges,region)=>record.preserve_mode==='regions'
+   ?reuseApi().removeRange(ranges,region):reuseApi().addRange(ranges,region);
   async function applyReuse(entry,item,button){
    const record=reusePanelRecord,version=chosenVersion(item,entry);
    if(!record||!version){reuseStatus(GONE);return;}
@@ -350,7 +377,7 @@
    try{
     // Read the preserved ranges first: a typo in that field must not leave the
     // input half substituted.
-    const preserve=reuseApi().formatRanges(reuseApi().addRange(reuseApi().parseRanges(record.preserve),[entry.cds_start,entry.cds_end]));
+    const preserve=reuseApi().formatRanges(withReused(record,reuseApi().parseRanges(record.preserve),[entry.cds_start,entry.cds_end]));
     if(record.assembly){
      const data=await request('/api/mrna/assembly/preview',post(reuseApi().substituteAssembly(record.assembly,entry,version)));
      record.assembly=data.assembly;record.sequence=data.sequence;record.assembly_warnings=data.warnings;
@@ -394,7 +421,7 @@
    if(!usable.length){reuseStatus('No region of this input can be reused yet.');return;}
    let ranges;
    try{ranges=reuseApi().parseRanges(record.preserve);}catch(error){reuseStatus(error.message);return;}
-   for(const entry of usable)ranges=reuseApi().addRange(ranges,[entry.cds_start,entry.cds_end]);
+   for(const entry of usable)ranges=withReused(record,ranges,[entry.cds_start,entry.cds_end]);
    record.preserve=reuseApi().formatRanges(ranges);
    closeReusePanel();renderRecords();save();
   }
@@ -420,8 +447,8 @@
    if(!entry)return;
    // Found again by what it covers rather than by position, so a later lookup
    // cannot quietly swap the panel onto a different donor.
-   openReusePanel(record,()=>(reuseEntries[record.id]||[]).filter(other=>
-    other.fragment_id===entry.fragment_id&&other.cds_start===entry.cds_start&&other.cds_end===entry.cds_end),segment);
+   const key=reuseKey(entry);
+   openReusePanel(record,()=>(reuseEntries[record.id]||[]).filter(other=>reuseKey(other)===key),segment);
   });
   const REUSE_ANCHORS='[data-reuse-actionable]';
   // Dismissed only by a gesture that both starts and ends outside, so dragging a
@@ -442,6 +469,10 @@
    // numbers name what may change, so what is preserved is everything else.
    const ranges=reuseApi().parseRanges(r.preserve);
    const length=normalize(r.sequence).length*(r.kind==='protein'?3:1);
+   // "Only these regions" with nothing named asks for a run that changes no
+   // codon at all, so it is refused here rather than returned as an unchanged
+   // design the user has to notice for themselves.
+   if(r.preserve_mode==='regions'&&!ranges.length)throw Error('Name at least one region to optimise in “'+r.name+'”, or set Optimise back to the whole CDS.');
    return {name:r.name,sequence:r.sequence,kind:r.kind,group:r.group,preserve_regions:r.preserve_mode==='regions'?reuseApi().complementRanges(ranges,length):ranges,assembly:r.assembly||null,five_prime_utr:r.custom_utrs?r.utr5:null,three_prime_utr:r.custom_utrs?r.utr3:null,parameters:recordParameters(r,common)};})};}
   function switchTab(next){tab=['batch','compare','structure','export'].includes(next)?next:'batch';for(const t of ['batch','compare','structure','export']){$(t+'-panel').hidden=t!==tab;$(t+'-tab').classList.toggle('active',t===tab);$(t+'-tab').setAttribute('aria-selected',String(t===tab));}if(tab==='structure'){drawStructure();structureComparer.refreshGC();}if(tab==='export')sequenceExporter.render();save();}
   doc.querySelectorAll('[data-mrna-tab]').forEach((button,index,list)=>{button.onclick=()=>switchTab(button.dataset.mrnaTab);button.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();const target=list[(index+(e.key==='ArrowRight'?1:list.length-1))%list.length];target.focus();target.click();}};});
