@@ -135,3 +135,24 @@ test('restoring rubbish yields no reuse rather than throwing', () => {
   assert.deepEqual(restoreReuse('nonsense'), {});
   assert.deepEqual(restoreReuse({ 'input-1': 'nonsense' }), {});
 });
+
+// A restored worksheet remembers only the state word. The card must not dress
+// that back up as knowledge of species, settings or stock location.
+test('a restored stub renders no card at all', () => {
+  assert.equal(cardHtml({ state: 'equivalent' }), '');
+  assert.equal(cardHtml({ state: 'differs' }), '');
+});
+
+test('a card still renders once the lookup has answered', () => {
+  const html = cardHtml(base);
+  assert.match(html, /Optimised under these settings/);
+});
+
+test('a band says its state in words, not only in colour', () => {
+  const [equivalent] = bands([{ cds_start: 1, cds_end: 60, state: 'equivalent' }], 300);
+  const [differs] = bands([{ cds_start: 1, cds_end: 60, state: 'differs' }], 300);
+  assert.equal(equivalent.label, 'Optimised before · same settings');
+  assert.equal(differs.label, 'Optimised before · settings differ');
+  assert.equal(differs.glyph, '◈');
+  assert.notEqual(equivalent.label, differs.label);
+});

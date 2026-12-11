@@ -111,6 +111,15 @@ class ReuseEndpointTests(unittest.TestCase):
         entry = self.reuse(request_for(PLAIN_CDS))['inputs'][0]['reuse'][0]
         self.assertEqual(entry['fragment_indexes'], [])
 
+    def test_a_protein_input_finds_its_own_optimised_donor(self):
+        """The one input kind where matching is trivial must not come back empty."""
+        self.save_worksheet_with_donor()
+        from app.mrna_history import translate
+        body = request_for(translate(PLAIN_CDS[:-3]), kind='protein')
+        answer = self.reuse(body)['inputs'][0]
+        self.assertEqual(answer.get('reason'), None, answer)
+        self.assertTrue(answer['reuse'], answer)
+
     def test_requires_authentication(self):
         with TestClient(app) as anonymous:
             self.assertEqual(anonymous.post('/api/mrna/reuse', json={}).status_code, 401)

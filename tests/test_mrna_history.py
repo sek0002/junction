@@ -274,3 +274,70 @@ class StoredDonorTests(unittest.TestCase):
         self.assertEqual(source['workbench_id'], 'wb-1')
         self.assertFalse(source['starred'])
         self.assertFalse(source['archived'])
+
+    def test_a_computed_index_is_read_without_its_payload(self):
+        """Worksheet payloads are heavy; a lookup that rebuilds nothing must not read them."""
+        class Spy:
+            def __init__(self, db):
+                self.db, self.statements = db, []
+
+            def execute(self, sql, *args):
+                self.statements.append(sql)
+                return self.db.execute(sql, *args)
+
+        self.save()
+        self.donors()
+        with store.connection() as db:
+            spy = Spy(db)
+            found = stored_donors(spy, self.owner)
+        self.assertTrue(found)
+        read = [sql for sql in spy.statements if 'payload' in sql.lower()]
+        self.assertEqual(read, [], read)
+
+
+def reverse_complement(dna):
+    return dna.translate(str.maketrans('ACGT', 'TGCA'))[::-1]
+
+
+def distinct_cds(codons=46):
+    """A CDS whose codons are all different, so a protein slice has one home."""
+    pool = [codon for codon, amino in sorted(CODON_TABLE.items())
+            if amino != '*' and codon != 'ATG']
+    return 'ATG' + ''.join(pool[:codons]) + 'TAA'
+
+
+class ReverseFrameTests(unittest.TestCase):
+    """A worksheet whose CDS sits on the minus strand of the assembled molecule."""
+
+    def setUp(self):
+        cds = distinct_cds()
+        forward = assembly(cds)
+        flipped = dict(forward, fragments=[
+            dict(fragment, sequence=reverse_complement(fragment['sequence']))
+            for fragment in reversed(forward['fragments'])])
+        self.prepared = prepare_assembly(flipped)
+        coding = self.prepared['sequence']
+        self.protein = translate(coding)
+        self.row = {'strategy': 'design', 'name': 'Reverse design',
+                    'input_name': 'Construct', 'cds': coding, 'protein': self.protein,
+                    'parameters': dict(PARAMETERS), 'assembly': self.prepared['assembly'],
+                    'fragment_output': project_fragments(self.prepared['assembly'], coding)}
+
+    def test_the_fixture_really_is_reversed(self):
+        self.assertLess(self.prepared['frame'], 0)
+
+    def test_each_donor_covers_the_protein_region_it_actually_encodes(self):
+        donors = {found['fragment_name']: found
+                  for found in build_index(worksheet_payload([self.row]))['donors']}
+        self.assertEqual(sorted(donors), ['Part A', 'Part B'])
+        # Part A holds the start of the CDS whichever strand it ends up on, so
+        # reading the reverse frame as if it were forward swaps the two.
+        places = {}
+        for name, found in donors.items():
+            self.assertIn(found['protein'], self.protein)
+            start = self.protein.index(found['protein'])
+            places[name] = (start, start + len(found['protein']))
+        self.assertLess(places['Part A'][0], places['Part B'][0])
+        self.assertLessEqual(places['Part A'][1], places['Part B'][0])
+        covered = sum(end - start for start, end in places.values())
+        self.assertGreater(covered, len(self.protein) * 0.9)

@@ -158,10 +158,10 @@ def stored_donors(db, owner):
     caller can present them in that order without sorting again.
     """
     rows = db.execute(
-        'SELECT id,name,workbench_id,starred,archived_at,updated_at,payload,donor_index'
+        'SELECT id,name,workbench_id,starred,archived_at,updated_at,donor_index'
         " FROM saved_worksheets WHERE user_id=? AND scope='mrna'"
         ' ORDER BY archived_at IS NOT NULL,starred DESC,updated_at DESC', (owner,)).fetchall()
-    donors = []
+    indexes, stale = {}, []
     for row in rows:
         index = None
         if row['donor_index']:
@@ -169,14 +169,30 @@ def stored_donors(db, owner):
                 index = json.loads(row['donor_index'])
             except ValueError:
                 index = None
-        if not isinstance(index, dict) or index.get('version', 0) < INDEX_VERSION:
+        if isinstance(index, dict) and index.get('version', 0) >= INDEX_VERSION:
+            indexes[row['id']] = index
+        else:
+            stale.append(row['id'])
+    # Payloads are heavy — up to 160 result rows each — so they are read only for
+    # the worksheets that actually need rebuilding, which on the usual lookup is
+    # none of them. Reading them all would undo the point of storing an index.
+    for position in range(0, len(stale), 200):
+        chunk = stale[position:position+200]
+        marks = ','.join('?'*len(chunk))
+        for row in db.execute(
+                f'SELECT id,payload FROM saved_worksheets WHERE id IN ({marks})', chunk).fetchall():
             try:
                 payload = json.loads(row['payload'])
             except ValueError:
                 payload = {}
-            index = build_index(payload)
+            indexes[row['id']] = index = build_index(payload)
             db.execute('UPDATE saved_worksheets SET donor_index=? WHERE id=?',
                        (json.dumps(index), row['id']))
+    donors = []
+    for row in rows:
+        index = indexes.get(row['id'])
+        if not index:
+            continue
         source = {'worksheet_id': row['id'], 'worksheet_name': row['name'],
                   'workbench_id': row['workbench_id'], 'starred': bool(row['starred']),
                   'archived': row['archived_at'] is not None,

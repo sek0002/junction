@@ -28,8 +28,12 @@
     return [promoted.location||'',well].filter(Boolean).join(' · ')||'Location not set';
   }
 
+  // A worksheet restored from disk remembers only the state word. Without a
+  // source there is nothing truthful to put on a card, and a card that filled
+  // the gaps in would be asserting settings and stock it does not know.
   function cardHtml(entry){
-    const source=entry.source||{};
+    if(!entry||!entry.source)return '';
+    const source=entry.source;
     const state=entry.state==='differs'?'differs':'equivalent';
     const marks=[source.starred?'Starred':'',source.archived?'Archived':''].filter(Boolean).join(' · ');
     const settings=[species(entry.organism),method(entry.objective),
@@ -55,7 +59,8 @@
     for(const entry of entries||[]){
       const start=Math.max(1,Number(entry.cds_start)||0),end=Math.min(length,Number(entry.cds_end)||0);
       if(!(end>=start))continue;
-      made.push({start,end,state:entry.state==='differs'?'differs':'equivalent',
+      const state=entry.state==='differs'?'differs':'equivalent',mark=MARKERS[state];
+      made.push({start,end,state,label:mark.label,glyph:mark.glyph,
         percent_start:(start-1)/length*100,percent_width:(end-start+1)/length*100});
     }
     return made;

@@ -220,7 +220,9 @@
   // about the parameters the batch would actually run under.
   function recordParameters(record,common){return record.override?{...common,...(record.preset_parameters||{}),organism:record.organism||common.organism,objective:record.objective||common.objective,...(record.gc_min!==''?{gc_global_min:Number(record.gc_min)/100}:{}),...(record.gc_max!==''?{gc_global_max:Number(record.gc_max)/100}:{})}:null;}
   const reuseApi=()=>win.JunctionMRNAReuse;
-  function bandInner(record){return reuseApi().bands(reuseEntries[record.id]||[],normalize(record.sequence).length).map(b=>`<span data-reuse-state="${escape(b.state)}" style="left:${b.percent_start.toFixed(3)}%;width:${b.percent_width.toFixed(3)}%" title="${escape('Bases '+b.start+'–'+b.end+' were optimised before')}"></span>`).join('');}
+  // The band carries the same glyph and label as a chip: a pasted CDS must not
+  // be told "settings differ" in colour alone.
+  function bandInner(record){return reuseApi().bands(reuseEntries[record.id]||[],normalize(record.sequence).length).map(b=>{const says='Bases '+b.start+'–'+b.end+' · '+b.label;return `<span data-reuse-state="${escape(b.state)}" style="left:${b.percent_start.toFixed(3)}%;width:${b.percent_width.toFixed(3)}%" title="${escape(says)}"><span aria-hidden="true">${escape(b.glyph)}</span><span class="sr-only">${escape(says)}</span></span>`;}).join('');}
   function bandHtml(record){const inner=record.assembly?'':bandInner(record);return `<div class="mrna-reuse-band" data-reuse-band ${inner?'':'hidden'}>${inner}</div>`;}
   // Painted in place rather than re-rendered: a lookup lands while the user is
   // still typing, and rebuilding the article would take their cursor with it.
@@ -229,10 +231,13 @@
     const band=article.querySelector('[data-reuse-band]');if(band){const inner=record.assembly?'':bandInner(record);band.innerHTML=inner;band.hidden=!inner;}}}
   function scheduleReuse(){clearTimeout(reuseTimer);reuseTimer=setTimeout(refreshReuse,700);}
   async function refreshReuse(){
-   const current=++reuseToken,common=parameters(),chosen=records.filter(r=>normalize(r.sequence).length>=60);
+   // A protein input is not nucleotide text: normalize's U->T would rewrite it,
+   // and 20 residues is the same history as 60 bases.
+   const reuseText=r=>r.kind==='protein'?String(r.sequence).replace(/\s/g,'').toUpperCase():normalize(r.sequence);
+   const current=++reuseToken,common=parameters(),chosen=records.filter(r=>reuseText(r).length>=(r.kind==='protein'?20:60));
    if(!chosen.length){reuseByRecord={};reuseEntries={};paintReuse();return;}
    let data;
-   try{data=await request('/api/mrna/reuse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters:common,inputs:chosen.map(r=>({name:r.name,sequence:normalize(r.sequence),parameters:recordParameters(r,common),...(r.assembly?{assembly:r.assembly}:{})}))})});}
+   try{data=await request('/api/mrna/reuse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({parameters:common,inputs:chosen.map(r=>({name:r.name,sequence:reuseText(r),kind:r.kind,parameters:recordParameters(r,common),...(r.assembly?{assembly:r.assembly}:{})}))})});}
    catch{return;}  // Reuse is advice; when the lookup fails it simply says nothing.
    if(current!==reuseToken)return;
    const byRecord={},lists={};

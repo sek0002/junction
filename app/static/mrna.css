@@ -263,9 +263,9 @@
 .mrna-reuse-marker[data-reuse-state="differs"]{color:var(--amber)}
 .mrna-fixed-fragment[data-reuse-state="equivalent"]{box-shadow:inset 0 0 0 1px var(--green)}
 .mrna-fixed-fragment[data-reuse-state="differs"]{box-shadow:inset 0 0 0 1px var(--amber)}
-.mrna-reuse-band{position:relative;height:6px;margin:6px 0 0;border-radius:3px;background:var(--soft)}
-.mrna-reuse-band span{position:absolute;top:0;height:100%;border-radius:3px;background:var(--green)}
-.mrna-reuse-band span[data-reuse-state="differs"]{background:var(--amber)}
+.mrna-reuse-band{position:relative;height:14px;margin:6px 0 0;border-radius:7px;background:var(--soft)}
+.mrna-reuse-band>span{position:absolute;top:0;height:100%;border-radius:7px;background:var(--green);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:9px;line-height:1;color:#fff}
+.mrna-reuse-band>span[data-reuse-state="differs"]{background:var(--amber)}
 .mrna-reuse-list{display:grid;gap:6px;margin-top:8px}
 .mrna-reuse-card{border:1px solid var(--line);border-left:3px solid var(--green);border-radius:8px;padding:8px;font-size:11px;text-align:left}
 .mrna-reuse-card.is-differs{border-left-color:var(--amber)}

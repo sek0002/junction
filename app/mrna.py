@@ -663,6 +663,10 @@ def export(identifier:str, format:Literal['json','csv','fasta','dbn','fragments-
 class ReuseInput(BaseModel):
     name: str = Field('', max_length=120)
     sequence: str = Field(min_length=1, max_length=24000)
+    # A protein input is already the match key, so it skips translation. Without
+    # this the sequence fails the ACGT check and the kind that matches most
+    # easily is the one kind that never matches at all.
+    kind: Literal['nucleotide', 'protein'] = 'nucleotide'
     parameters: Parameters | None = None
     assembly: FragmentAssembly | None = None
 
@@ -678,6 +682,16 @@ class ReuseInput(BaseModel):
 class ReuseRequest(BaseModel):
     inputs: list[ReuseInput] = Field(min_length=1, max_length=32)
     parameters: Parameters = Field(default_factory=Parameters)
+
+
+def input_protein(item):
+    """The protein this input encodes, and each donor fragment's span in its CDS."""
+    if item.kind == 'protein':
+        if set(item.sequence)-set('ACDEFGHIKLMNPQRSTVWY*'):
+            raise ValueError('Protein inputs must use the standard 20 amino acids and optional terminal *.')
+        return item.sequence, []
+    coding, spans = input_coding(item)
+    return translate(coding), spans
 
 
 def input_coding(item):
@@ -735,8 +749,7 @@ def reuse_lookup(payload: ReuseRequest):
     answers = []
     for item in payload.inputs:
         try:
-            coding, spans = input_coding(item)
-            protein = translate(coding)
+            protein, spans = input_protein(item)
         except (InvalidAssembly, ValueError) as error:
             answers.append({'name': item.name, 'reason': str(error), 'reuse': []})
             continue
