@@ -3,7 +3,8 @@ import unittest
 
 from app.mrna_fragments import prepare_assembly, project_fragments
 from app.mrna_history import (
-    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, translate)
+    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, match,
+    settings_differences, translate)
 
 # Twenty-four varied codons, so a donor's protein is long enough to reuse and
 # distinctive enough that the fixtures below control where it repeats.
@@ -120,3 +121,57 @@ class TranslationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MatchingTests(unittest.TestCase):
+    def test_finds_donor_protein_and_maps_to_cds_nucleotides(self):
+        donor = {'protein': 'M' * 25, 'fragment_id': 1}
+        [found] = match('AAA' + 'M' * 25, [donor])
+        self.assertEqual((found['codon_start'], found['codon_end']), (4, 28))
+        self.assertEqual((found['cds_start'], found['cds_end']), (10, 84))
+
+    def test_ignores_matches_below_the_minimum(self):
+        self.assertEqual(match('AA' + 'M' * 3 + 'AA', [{'protein': 'M' * 3}]), [])
+
+    def test_orders_longest_first(self):
+        donors = [{'protein': 'M' * 20}, {'protein': 'M' * 30}]
+        self.assertEqual([len(m['donor']['protein']) for m in match('M' * 30, donors)],
+                         [30, 20])
+
+    def test_reports_every_overlapping_donor(self):
+        donors = [{'protein': 'M' * 20}, {'protein': 'M' * 21}]
+        self.assertEqual(len(match('M' * 25, donors)), 2)
+
+    def test_reports_a_donor_that_recurs_further_along(self):
+        donor = {'protein': 'M' * 20}
+        found = match('M' * 20 + 'A' + 'M' * 20, [donor])
+        self.assertEqual([m['codon_start'] for m in found], [1, 22])
+
+    def test_absent_donor_is_not_matched(self):
+        self.assertEqual(match('A' * 40, [{'protein': 'M' * 20}]), [])
+
+
+class SettingsTests(unittest.TestCase):
+    def test_identical_parameters_have_no_differences(self):
+        self.assertEqual(settings_differences(PARAMETERS, dict(PARAMETERS)), [])
+
+    def test_species_difference_is_reported(self):
+        other = dict(PARAMETERS, organism='mus-musculus')
+        self.assertEqual(settings_differences(PARAMETERS, other), ['organism'])
+
+    def test_constraint_differences_are_reported(self):
+        other = dict(PARAMETERS, gc_global_max=0.6)
+        self.assertEqual(settings_differences(PARAMETERS, other), ['gc_global_max'])
+
+    def test_ignores_keys_that_are_not_optimisation_parameters(self):
+        other = dict(PARAMETERS, cds='ATGAAA', name='Design 2')
+        self.assertEqual(settings_differences(PARAMETERS, other), [])
+
+    def test_a_parameter_left_out_falls_back_to_its_default(self):
+        stored = {key: value for key, value in PARAMETERS.items() if key != 'objective'}
+        self.assertEqual(settings_differences(stored, dict(PARAMETERS)), [])
+
+    def test_differences_are_sorted(self):
+        other = dict(PARAMETERS, organism='mus-musculus', gc_global_max=0.6)
+        self.assertEqual(settings_differences(PARAMETERS, other),
+                         ['gc_global_max', 'organism'])

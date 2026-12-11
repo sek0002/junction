@@ -101,3 +101,48 @@ def build_index(payload):
         except (ValueError, KeyError, TypeError, IndexError):
             continue
     return {'version': INDEX_VERSION, 'donors': donors}
+
+
+# Parameters whose value cannot change the optimised DNA. Every parameter the
+# optimiser takes today can, so this is empty; a future one that only affects
+# presentation belongs here, and reuse decisions cite this set rather than
+# re-deciding what counts as a meaningful difference.
+NON_DNA_PARAMETERS = frozenset()
+
+
+def match(protein, donors, *, minimum_codons=MINIMUM_REUSE_CODONS):
+    """Where each donor's protein region occurs in this input's protein.
+
+    Occurrences of one donor are non-overlapping: a donor that tiles a
+    repetitive protein would otherwise be proposed at every offset, which is
+    noise rather than a choice. A region that genuinely recurs is still
+    reported at each place it recurs.
+    """
+    found = []
+    for donor in donors:
+        region = donor.get('protein') or ''
+        if len(region) < minimum_codons:
+            continue
+        at = protein.find(region)
+        while at >= 0:
+            start, end = at + 1, at + len(region)
+            found.append({'donor': donor, 'codon_start': start, 'codon_end': end,
+                          'cds_start': start * 3 - 2, 'cds_end': end * 3})
+            at = protein.find(region, at + len(region))
+    found.sort(key=lambda hit: (-len(hit['donor']['protein']), hit['cds_start']))
+    return found
+
+
+def settings_differences(stored, current):
+    """Named optimisation parameters that differ and could change the DNA.
+
+    Compared field by field against the optimiser's own defaults, so a
+    worksheet saved before a parameter existed reads as agreeing with it
+    rather than as a difference the user cannot act on.
+    """
+    from app.mrna import Parameters  # late: app.mrna imports this module.
+    defaults = Parameters().model_dump()
+    stored, current = stored or {}, current or {}
+    return sorted(name for name, default in defaults.items()
+                  if name not in NON_DNA_PARAMETERS
+                  and stored.get(name, default) != current.get(name, default))
