@@ -20,7 +20,11 @@ from . import database as store
 from .auth import user_id
 from .mrna_restrictions import canonical_names, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
-from .mrna_history import match, settings_differences, stored_donors, translate
+from .mrna_history import (
+    BLOCK_NO_CODONS, match, settings_differences, stored_donors, substitution_block, translate)
+
+# Why a reuse cannot be substituted when it overlaps more than one assembly chip.
+BLOCK_SEVERAL_CHIPS = 'This region spans more than one donor fragment.'
 
 ROOT = Path(__file__).resolve().parents[1]
 router = APIRouter(prefix='/api/mrna', tags=['mRNA'])
@@ -685,19 +689,23 @@ class ReuseRequest(BaseModel):
 
 
 def input_protein(item):
-    """The protein this input encodes, and each donor fragment's span in its CDS."""
+    """The protein this input encodes, each donor fragment's span in its CDS, and each one's ends."""
     if item.kind == 'protein':
         if set(item.sequence)-set('ACDEFGHIKLMNPQRSTVWY*'):
             raise ValueError('Protein inputs must use the standard 20 amino acids and optional terminal *.')
-        return item.sequence, []
-    coding, spans = input_coding(item)
-    return translate(coding), spans
+        return item.sequence, [], []
+    coding, spans, ends = input_coding(item)
+    return translate(coding), spans, ends
 
 
 def input_coding(item):
-    """The input's coding sequence, and each donor fragment's span within it."""
+    """The input's coding sequence, each donor fragment's span within it, and each one's ends.
+
+    `ends` is parallel to `spans`: the overhangs and physical length of each
+    fragment's chip. A pasted CDS has no chips, so both lists are empty.
+    """
     if item.assembly is None:
-        return item.sequence, []
+        return item.sequence, [], []
     prepared = prepare_assembly(item.assembly.model_dump())
     coding = prepared['sequence']
     start, end = prepared['cds_start']-1, prepared['cds_end']
@@ -715,27 +723,58 @@ def input_coding(item):
         if prepared['frame'] < 0:
             low, high = len(coding)-high, len(coding)-low
         spans.append((low+1, high))
-    return coding, spans
+    ends = [{'left_overhang': edge['left_overhang'], 'right_overhang': edge['right_overhang'],
+             'length': len(edge['input_sequence'])}
+            for edge in prepared['_result']['fragments']]
+    return coding, spans, ends
 
 
 def promoted_rows(db, sequences):
-    """Library fragments holding a remembered donor's DNA, keyed by that DNA."""
-    found = {}
+    """Library fragments holding a remembered donor's DNA, keyed by that DNA.
+
+    A row's physical DNA is its construct sequence when it has one, otherwise
+    its sequence. Of several rows holding the same DNA, a promoted one (it
+    carries `custom_metadata.optimised`) wins, then the lowest id, so the
+    answer never depends on SQLite's row order.
+    """
+    found, promoted = {}, set()
     sequences = [dna for dna in sequences if dna]
+    physical = "CASE WHEN construct_sequence!='' THEN construct_sequence ELSE sequence END"
     for position in range(0, len(sequences), 200):
         chunk = sequences[position:position+200]
         marks = ','.join('?'*len(chunk))
         rows = db.execute(
-            'SELECT id,plate_id,well,location,sequence,construct_sequence FROM fragments'
-            f' WHERE archived_at IS NULL AND (construct_sequence IN ({marks}) OR sequence IN ({marks}))',
-            chunk+chunk).fetchall()
+            f'SELECT id,plate_id,well,location,custom_metadata,{physical} AS dna FROM fragments'
+            f' WHERE archived_at IS NULL AND {physical} IN ({marks}) ORDER BY id',
+            chunk).fetchall()
         for row in rows:
-            place = {'id': row['id'], 'plate_id': row['plate_id'], 'well': row['well'],
-                     'location': row['location']}
-            for dna in (row['construct_sequence'], row['sequence']):
-                if dna and dna not in found:
-                    found[dna] = place
+            try:
+                optimised = bool((json.loads(row['custom_metadata'] or '{}') or {}).get('optimised'))
+            except (ValueError, AttributeError):
+                optimised = False
+            dna = row['dna']
+            if dna in found and (dna in promoted or not optimised):
+                continue
+            found[dna] = {'id': row['id'], 'plate_id': row['plate_id'], 'well': row['well'],
+                          'location': row['location']}
+            if optimised:
+                promoted.add(dna)
     return found
+
+
+def substitution_for(donor, hit, indexes, spans, ends):
+    """Whether this donor can replace its region in the input: (substitute, why not)."""
+    if not spans:
+        return {'kind': 'sequence', 'fragment_index': None}, None
+    if len(indexes) > 1:
+        return None, BLOCK_SEVERAL_CHIPS
+    if not indexes:
+        return None, BLOCK_NO_CODONS
+    index = indexes[0]
+    blocked = substitution_block(donor, hit, dict(ends[index], span=spans[index]))
+    if blocked:
+        return None, blocked
+    return {'kind': 'assembly', 'fragment_index': index}, None
 
 
 @router.post('/reuse')
@@ -749,17 +788,23 @@ def reuse_lookup(payload: ReuseRequest):
     answers = []
     for item in payload.inputs:
         try:
-            protein, spans = input_protein(item)
+            protein, spans, ends = input_protein(item)
         except (InvalidAssembly, ValueError) as error:
             answers.append({'name': item.name, 'reason': str(error), 'reuse': []})
             continue
         settings = (item.parameters or payload.parameters).model_dump()
-        entries = []
+        # One entry per card the user would see; its versions are the candidates
+        # that render identically. Insertion order keeps match()'s ordering.
+        entries = {}
         for hit in match(protein, donors):
             donor = hit['donor']
             stored = donor.get('parameters') or {}
             differences = settings_differences(stored, settings)
-            entries.append({
+            source = donor.get('source') or {}
+            indexes = [index for index, span in enumerate(spans)
+                       if span and span[0] <= hit['cds_end'] and hit['cds_start'] <= span[1]]
+            substitute, blocked = substitution_for(donor, hit, indexes, spans, ends)
+            entry = {
                 'fragment_id': donor.get('fragment_id'),
                 'fragment_name': donor.get('fragment_name', ''),
                 'cds_start': hit['cds_start'], 'cds_end': hit['cds_end'],
@@ -768,8 +813,24 @@ def reuse_lookup(payload: ReuseRequest):
                 'objective': stored.get('objective', defaults['objective']),
                 'state': 'differs' if differences else 'equivalent',
                 'differences': differences, 'source': donor.get('source'),
-                'promoted': promoted.get(donor['dna']),
-                'fragment_indexes': [index for index, span in enumerate(spans)
-                                     if span and span[0] <= hit['cds_end'] and hit['cds_start'] <= span[1]]})
-        answers.append({'name': item.name, 'reason': None, 'reuse': entries})
+                'worksheet_id': source.get('worksheet_id'),
+                'substitute': substitute, 'substitute_blocked': blocked,
+                'fragment_indexes': indexes, 'versions': []}
+            key = (entry['fragment_id'], entry['fragment_name'], entry['cds_start'],
+                   entry['cds_end'], entry['organism'], entry['objective'], entry['state'],
+                   tuple(differences), entry['worksheet_id'],
+                   json.dumps(substitute, sort_keys=True), blocked)
+            entries.setdefault(key, entry)['versions'].append({
+                'dna': donor['dna'], 'cds_slice': donor['cds_slice'],
+                'changed_nt': donor.get('changed_nt', 0),
+                'input_name': donor.get('input_name', ''),
+                'candidate_name': donor.get('candidate_name', ''),
+                'promoted': promoted.get(donor['dna'])})
+        for entry in entries.values():
+            entry['versions'].sort(key=lambda version: (
+                version['input_name'], version['candidate_name'], version['changed_nt']))
+            # The card's own stock is the preferred version's; each version
+            # still carries its own, since it resolves on that version's DNA.
+            entry['promoted'] = entry['versions'][0]['promoted']
+        answers.append({'name': item.name, 'reason': None, 'reuse': list(entries.values())})
     return {'inputs': answers}

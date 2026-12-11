@@ -12,7 +12,31 @@ from app import database as store
 from app.auth import hash_pin
 from app.main import app
 from auth_client import bootstrap_pin
-from test_mrna_history import PARAMETERS, PLAIN_CDS, assembly, optimised_row, worksheet_payload
+from test_mrna_history import (
+    OPENING, PARAMETERS, PLAIN_CDS, SYNONYMOUS_CDS, assembly, donor, optimised_row, worksheet_payload)
+from app.mrna_history import build_index
+
+
+DONOR_DNA = build_index(worksheet_payload(rows=[optimised_row()]))['donors'][0]['dna']
+
+
+def single_donor_assembly(cds):
+    """The whole CDS as one donor, so no chip matches a stored half."""
+    dna = 'TTTG' + cds + 'CGAA'
+    return {'fragments': [{'id': 1, 'name': 'Whole', 'sequence': donor(dna[:4], dna[4:-4], dna[-4:])}],
+            'enzyme': 'BsaI', 'frame': 'auto'}
+
+
+def three_donor_assembly(cds):
+    """Three donors, so the stored first half straddles the first two chips."""
+    dna = 'TTTG' + cds + 'CGAA'
+    cuts = [34, len(OPENING) + 4]
+    parts = [(dna[:4], dna[4:cuts[0]], dna[cuts[0]:cuts[0]+4]),
+             (dna[cuts[0]:cuts[0]+4], dna[cuts[0]+4:cuts[1]], dna[cuts[1]:cuts[1]+4]),
+             (dna[cuts[1]:cuts[1]+4], dna[cuts[1]+4:-4], dna[-4:])]
+    return {'fragments': [{'id': index+1, 'name': f'Part {index+1}', 'sequence': donor(*part)}
+                          for index, part in enumerate(parts)],
+            'enzyme': 'BsaI', 'frame': 'auto'}
 
 
 def request_for(sequence, **extra):
@@ -46,13 +70,27 @@ class ReuseEndpointTests(unittest.TestCase):
         self.folder.cleanup()
 
     def save_worksheet_with_donor(self, owner=None, **row):
-        payload = json.dumps(worksheet_payload(rows=[optimised_row(**row)]))
+        self.save_worksheet(worksheet_payload(rows=[optimised_row(**row)]), owner)
+
+    def save_worksheet(self, payload, owner=None):
+        payload = json.dumps(payload)
         with store.connection() as db:
             db.execute('INSERT INTO saved_worksheets'
                        '(id,user_id,workbench_id,scope,name,payload,metadata)'
                        " VALUES(?,?,?,'mrna',?,?,'{}')",
                        (uuid4().hex, self.owner if owner is None else owner, 'wb-1',
                         'Spike design', payload))
+
+    def insert_fragment(self, sequence, name='Stock', custom_metadata=None, **columns):
+        columns = dict(columns, name=name, sequence=sequence,
+                       custom_metadata=json.dumps(custom_metadata or {}))
+        with store.connection() as db:
+            return db.execute(
+                f'INSERT INTO fragments({",".join(columns)}) VALUES({",".join("?"*len(columns))})',
+                list(columns.values())).lastrowid
+
+    def lookup(self, sequence, **extra):
+        return self.reuse(request_for(sequence, **extra))['inputs'][0]
 
     def reuse(self, body):
         response = self.client.post('/api/mrna/reuse', json=body)
@@ -123,6 +161,100 @@ class ReuseEndpointTests(unittest.TestCase):
     def test_requires_authentication(self):
         with TestClient(app) as anonymous:
             self.assertEqual(anonymous.post('/api/mrna/reuse', json={}).status_code, 401)
+
+
+class SubstitutionTests(ReuseEndpointTests):
+    def test_an_assembly_input_can_substitute_its_own_donor(self):
+        self.save_worksheet_with_donor()
+        entry = self.lookup(PLAIN_CDS, assembly=assembly(PLAIN_CDS))['reuse'][0]
+        self.assertEqual(entry['substitute']['kind'], 'assembly')
+        self.assertIsNone(entry['substitute_blocked'])
+        self.assertIsNotNone(entry['worksheet_id'])
+        version = entry['versions'][0]
+        self.assertEqual(len(version['cds_slice']), entry['cds_end']-entry['cds_start']+1)
+        self.assertIn(version['cds_slice'], PLAIN_CDS)
+        self.assertTrue(version['dna'])
+
+    def test_a_pasted_cds_always_substitutes(self):
+        self.save_worksheet_with_donor()
+        entry = self.lookup(PLAIN_CDS)['reuse'][0]
+        self.assertEqual(entry['substitute'], {'kind': 'sequence', 'fragment_index': None})
+        self.assertIsNone(entry['substitute_blocked'])
+
+    def test_an_incompatible_chip_is_blocked_with_a_reason(self):
+        self.save_worksheet_with_donor()
+        entry = self.lookup(PLAIN_CDS, assembly=single_donor_assembly(PLAIN_CDS))['reuse'][0]
+        self.assertIsNone(entry['substitute'])
+        self.assertTrue(entry['substitute_blocked'])
+
+    def test_a_match_spanning_several_chips_is_blocked(self):
+        from app.mrna import BLOCK_SEVERAL_CHIPS
+        self.save_worksheet_with_donor()
+        entries = self.lookup(PLAIN_CDS, assembly=three_donor_assembly(PLAIN_CDS))['reuse']
+        first = [e for e in entries if e['fragment_id'] == 1][0]
+        self.assertGreater(len(first['fragment_indexes']), 1)
+        self.assertIsNone(first['substitute'])
+        self.assertEqual(first['substitute_blocked'], BLOCK_SEVERAL_CHIPS)
+
+
+class CandidateTests(ReuseEndpointTests):
+    def test_candidates_of_one_fragment_become_one_entry(self):
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(PLAIN_CDS, name='Design 1'),
+            optimised_row(SYNONYMOUS_CDS, name='Design 2')]))
+        [entry] = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1]
+        self.assertEqual(len(entry['versions']), 2)
+        self.assertEqual(len({v['dna'] for v in entry['versions']}), 2)
+        self.assertEqual([v['candidate_name'] for v in entry['versions']],
+                         sorted(v['candidate_name'] for v in entry['versions']))
+
+    def test_versions_are_ordered_by_construct_then_strategy_then_changes(self):
+        third = SYNONYMOUS_CDS[:18] + 'GGG' + SYNONYMOUS_CDS[21:]   # a third DNA, same protein
+        self.assertEqual(len({PLAIN_CDS, SYNONYMOUS_CDS, third}), 3)
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(SYNONYMOUS_CDS, name='B', input_name='Zeta'),
+            optimised_row(PLAIN_CDS, name='B', input_name='Alpha'),
+            optimised_row(third, name='A', input_name='Alpha')]))
+        [entry] = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1]
+        self.assertEqual([(v['input_name'], v['candidate_name']) for v in entry['versions']],
+                         [('Alpha', 'A'), ('Alpha', 'B'), ('Zeta', 'B')])
+
+    def test_differing_settings_stay_separate_entries(self):
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(PLAIN_CDS, organism='homo-sapiens'),
+            optimised_row(SYNONYMOUS_CDS, organism='mus-musculus')]))
+        entries = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1]
+        self.assertEqual(len(entries), 2)
+
+    def test_no_two_entries_are_indistinguishable_on_the_card(self):
+        self.save_worksheet(worksheet_payload(rows=[
+            optimised_row(PLAIN_CDS, name='Design 1'),
+            optimised_row(SYNONYMOUS_CDS, name='Design 2')]))
+        reuse = self.lookup(PLAIN_CDS)['reuse']
+        self.assertGreaterEqual(len(reuse), 2)
+        shown = [(e['fragment_name'], e['cds_start'], e['cds_end'], e['organism'],
+                  e['objective'], e['state'], tuple(e['differences']),
+                  e['source']['worksheet_id']) for e in reuse]
+        self.assertEqual(len(shown), len(set(shown)))
+
+
+class PromotedRowTests(ReuseEndpointTests):
+    def test_one_stock_is_named_whatever_the_row_order(self):
+        first = self.insert_fragment(sequence=DONOR_DNA, plate_id='P1', well='A1')
+        self.insert_fragment(sequence=DONOR_DNA, plate_id='P2', well='B2')
+        self.save_worksheet_with_donor()
+        entry = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1][0]
+        self.assertEqual(entry['promoted']['id'], first)
+        self.assertEqual(entry['versions'][0]['promoted']['id'], first)
+
+    def test_a_promoted_row_outranks_a_plain_stock_of_the_same_dna(self):
+        self.insert_fragment(sequence=DONOR_DNA, plate_id='P1', well='A1')
+        promoted = self.insert_fragment(sequence=DONOR_DNA,
+                                        custom_metadata={'optimised': {'source_fragment_id': 1}})
+        self.save_worksheet_with_donor()
+        entry = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1][0]
+        self.assertEqual(entry['promoted']['id'], promoted)
+        self.assertEqual(entry['versions'][0]['promoted']['id'], promoted)
 
 
 if __name__ == '__main__':

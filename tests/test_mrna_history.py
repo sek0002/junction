@@ -20,6 +20,28 @@ UNIT = ''.join(['GCT', 'TGC', 'GAT', 'GAA', 'TTT', 'GGA', 'CAT', 'ATT',
 OPENING = 'ATG' + UNIT                      # 25 codons, the first donor's share
 PLAIN_CDS = OPENING + UNIT + 'ATTTAA'       # distinct halves
 TANDEM_CDS = OPENING + OPENING + 'ATTTAA'   # the first donor's slice, twice
+
+
+def _synonymous(cds):
+    """The same protein with third positions swapped in interior codons only.
+
+    The first and last codons of each donor's share, and the codons the
+    fixture's overhang cuts through (25 and 26), are left alone so the
+    overhangs and detected frame stay those of PLAIN_CDS.
+    """
+    codons = [cds[i:i+3] for i in range(0, len(cds), 3)]
+    keep = {0, 24, 25, 26, len(codons)-2, len(codons)-1}
+    for index, codon in enumerate(codons):
+        if index in keep:
+            continue
+        for base in 'ACGT':
+            if base != codon[2] and CODON_TABLE[codon[:2]+base] == CODON_TABLE[codon]:
+                codons[index] = codon[:2]+base
+                break
+    return ''.join(codons)
+
+
+SYNONYMOUS_CDS = _synonymous(PLAIN_CDS)     # same protein, different DNA
 PARAMETERS = {'organism': 'homo-sapiens', 'objective': 'cai',
               'gc_global_min': .4, 'gc_global_max': .7,
               'avoid_restriction_sites': [], 'avoid_sequences': [],
@@ -106,6 +128,10 @@ class ExtractionTests(unittest.TestCase):
 
 
 class TranslationTests(unittest.TestCase):
+    def test_the_synonymous_fixture_keeps_the_protein_and_changes_the_dna(self):
+        self.assertEqual(translate(SYNONYMOUS_CDS), translate(PLAIN_CDS))
+        self.assertNotEqual(SYNONYMOUS_CDS, PLAIN_CDS)
+
     def test_translates_whole_codons_with_stop(self):
         self.assertEqual(translate('ATGGCTTAA'), 'MA*')
 
