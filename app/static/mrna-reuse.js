@@ -88,5 +88,118 @@
 
   const restoreReuse=saved=>snapshotReuse(saved);
 
-  return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse};
+  // Promotion is publication: the worksheet a donor came from is private, the
+  // library is not. This one sentence is shared by the panel and the confirmation
+  // so the two can never disagree about what promotion does.
+  const SHARED='adds this sequence to the library everyone shares';
+  const MISMATCH='This region no longer matches the sequence.';
+  const RANGE_ERROR='Preserved regions must look like 1-60, 301-360.';
+
+  // The candidate name carries both the parent construct and the strategy, so it
+  // leads and is never truncated; the count of changed nucleotides only breaks ties.
+  function versionLabel(version){
+    const v=version||{};
+    const name=v.candidate_name||v.input_name||'';
+    const changed=Number(v.changed_nt);
+    const count=Number.isFinite(changed)&&(name||changed>0)?`${changed} nt changed`:'';
+    return [name||'Optimised version',count].filter(Boolean).join(' · ');
+  }
+
+  const versionsOf=entry=>Array.isArray(entry&&entry.versions)?entry.versions:[];
+
+  function substituteSequence(sequence,entry,version){
+    const text=String(sequence??''),slice=String(version&&version.cds_slice||'');
+    const start=Number(entry&&entry.cds_start),end=Number(entry&&entry.cds_end);
+    if(!Number.isInteger(start)||!Number.isInteger(end)||start<1||end<start||end>text.length
+      ||slice.length!==end-start+1)throw Error(MISMATCH);
+    return text.slice(0,start-1)+slice+text.slice(end);
+  }
+
+  function substituteAssembly(assembly,entry,version){
+    const target=entry&&entry.substitute,fragments=assembly&&assembly.fragments;
+    if(!target||target.kind!=='assembly'||!Array.isArray(fragments)||!Number.isInteger(target.fragment_index)
+      ||target.fragment_index<0||target.fragment_index>=fragments.length||!version||typeof version.dna!=='string')
+      throw Error(MISMATCH);
+    return {...assembly,fragments:fragments.map((fragment,index)=>
+      index===target.fragment_index?{...fragment,sequence:version.dna}:fragment)};
+  }
+
+  function parseRanges(text){
+    const raw=String(text??'');
+    if(!raw.trim())return [];
+    return raw.split(',').map(part=>{
+      const match=part.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+      if(!match)throw Error(RANGE_ERROR);
+      return [Number(match[1]),Number(match[2])];
+    });
+  }
+
+  const formatRanges=ranges=>(ranges||[]).map(([start,end])=>`${start}-${end}`).join(', ');
+
+  // Sorted, with overlapping and touching ranges joined: 1-60 and 61-90 name the
+  // same nucleotides as 1-90.
+  function merged(ranges){
+    const out=[];
+    for(const [start,end] of [...(ranges||[])].sort((a,b)=>a[0]-b[0]||a[1]-b[1])){
+      const last=out[out.length-1];
+      if(last&&start<=last[1]+1)last[1]=Math.max(last[1],end);
+      else out.push([start,end]);
+    }
+    return out;
+  }
+
+  const addRange=(ranges,range)=>merged([...(ranges||[]),range]);
+
+  function complementRanges(ranges,length){
+    const total=Number(length)||0,out=[];
+    let next=1;
+    for(const [start,end] of merged(ranges)){
+      if(start>next)out.push([next,Math.min(start-1,total)]);
+      next=Math.max(next,end+1);
+    }
+    if(next<=total)out.push([next,total]);
+    return out.filter(([start,end])=>end>=start);
+  }
+
+  // Plain text for a confirm dialog, so nothing here is escaped for HTML. It
+  // names the fragment but never the worksheet: the worksheet is private.
+  function promoteConfirmation(entry,version){
+    const name=(entry&&entry.fragment_name)||'this donor fragment';
+    const what=version&&(version.candidate_name||version.input_name)?` (${versionLabel(version)})`:'';
+    return `Promoting ${SHARED}. Add the optimised version of "${name}"${what} to the library everyone shares?\n\n`
+      +'Everyone who uses Junction will be able to see and reuse it. This cannot be undone from here.';
+  }
+
+  function actionsHtml(entry,canPromote){
+    const apply=entry.substitute
+      ?'<button type="button" class="secondary compact" data-reuse-apply>Use the optimised version</button>'
+      :`<p class="mrna-reuse-blocked muted">${esc(entry.substitute_blocked||'This donor cannot be substituted here.')}</p>`;
+    const promote=entry.promoted
+      ?`<p class="mrna-reuse-place">In the library at ${esc(placeOf(entry.promoted))}</p>`
+      :`<button type="button" class="secondary compact" data-reuse-promote${canPromote?'':' disabled'}>Add to library</button>`
+        +`<small class="mrna-reuse-shared muted">Promotion ${esc(SHARED)}.`
+        +(canPromote?'':' Uploading to the library needs the upload right, which this account does not have.')+'</small>';
+    return `<div class="mrna-reuse-actions">${apply}${promote}</div>`;
+  }
+
+  function chooserHtml(entry){
+    const versions=versionsOf(entry);
+    if(versions.length<2)return '';
+    // Each option reads its own version's promoted: the entry's is set only
+    // when every version agrees.
+    return '<label class="mrna-reuse-version">Optimised version<select data-reuse-version>'
+      +versions.map((version,index)=>`<option value="${index}">${esc(versionLabel(version)
+        +(version.promoted?' · in the library':''))}</option>`).join('')+'</select></label>';
+  }
+
+  function panelHtml(entries,options){
+    const canPromote=Boolean(options&&options.canPromote);
+    return (entries||[]).map((entry,index)=>entry
+      ?`<li class="mrna-reuse-item" data-reuse-index="${index}">${cardHtml(entry)}${chooserHtml(entry)}${actionsHtml(entry,canPromote)}</li>`
+      :'').join('');
+  }
+
+  return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,
+    panelHtml,versionLabel,substituteSequence,substituteAssembly,parseRanges,formatRanges,
+    addRange,complementRanges,promoteConfirmation};
 });
