@@ -61,5 +61,27 @@
     return made;
   }
 
-  return {stateFor,markerFor,cardHtml,bands};
+  // Only the state crosses a save. The rest of an entry — worksheet names,
+  // locations, settings — is live information that would go stale on disk, and
+  // a worksheet is a file a user can edit, so anything restored from one is
+  // treated as untrusted and reduced to a state this release knows.
+  const KNOWN=['equivalent','differs'];
+  function snapshotReuse(byRecord){
+    const kept={};
+    for(const [id,byIndex] of Object.entries(byRecord&&typeof byRecord==='object'?byRecord:{})){
+      if(!byIndex||typeof byIndex!=='object')continue;
+      const indexes={};
+      for(const [index,entries] of Object.entries(byIndex)){
+        const states=(Array.isArray(entries)?entries:[])
+          .filter(entry=>entry&&KNOWN.includes(entry.state)).map(entry=>({state:entry.state}));
+        if(states.length)indexes[index]=states;
+      }
+      if(Object.keys(indexes).length)kept[id]=indexes;
+    }
+    return kept;
+  }
+
+  const restoreReuse=saved=>snapshotReuse(saved);
+
+  return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse};
 });

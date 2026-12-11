@@ -91,3 +91,47 @@ test('a band never runs past the end of the CDS', () => {
   const [band] = bands([{ cds_start: 280, cds_end: 400, state: 'equivalent' }], 300);
   assert.ok(band.percent_start + band.percent_width <= 100);
 });
+
+/* Chips on an input's donor fragments, and reuse state across a save. */
+const { assemblyCards } = require('../app/static/mrna-fragments.js');
+const { snapshotReuse, restoreReuse } = require('../app/static/mrna-reuse.js');
+
+const recordWithTwoFragments = () => ({
+  id: 'input-1',
+  assembly: {
+    fragments: [{ name: 'Part A', sequence: 'ACGTACGTAC' }, { name: 'Part B', sequence: 'ACGTACGTAC' }],
+    left_overhang: 'TTTG', right_overhang: 'CGAA',
+  },
+  build_cards: [{ left: 'TTTG', right: 'CGAG' }, { left: 'CGAG', right: 'CGAA' }],
+});
+
+test('a chip carries an always-visible marker, not colour alone', () => {
+  const html = assemblyCards(recordWithTwoFragments(), { 0: [{ state: 'differs' }] });
+  const chip = html.split('data-fragment-index="0"')[1];
+  assert.match(chip, /data-reuse-state="differs"/);
+  assert.match(chip, /class="mrna-reuse-marker"/);
+});
+
+test('a fragment with no reuse carries the none state', () => {
+  assert.match(assemblyCards(recordWithTwoFragments(), {}), /data-reuse-state="none"/);
+});
+
+test('chips still render when no reuse is known at all', () => {
+  assert.match(assemblyCards(recordWithTwoFragments()), /data-reuse-state="none"/);
+});
+
+test('reuse state survives a worksheet snapshot and restore', () => {
+  const state = snapshotReuse({ 'input-1': { 0: [{ state: 'equivalent' }] } });
+  assert.deepEqual(restoreReuse(state), { 'input-1': { 0: [{ state: 'equivalent' }] } });
+});
+
+test('a hand-edited worksheet cannot inject an unknown state', () => {
+  const restored = restoreReuse({ 'input-1': { 0: [{ state: '<img src=x>' }, { state: 'differs' }] } });
+  assert.deepEqual(restored, { 'input-1': { 0: [{ state: 'differs' }] } });
+});
+
+test('restoring rubbish yields no reuse rather than throwing', () => {
+  assert.deepEqual(restoreReuse(null), {});
+  assert.deepEqual(restoreReuse('nonsense'), {});
+  assert.deepEqual(restoreReuse({ 'input-1': 'nonsense' }), {});
+});
