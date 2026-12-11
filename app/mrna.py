@@ -20,6 +20,7 @@ from . import database as store
 from .auth import user_id
 from .mrna_restrictions import canonical_names, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
+from .mrna_history import match, settings_differences, stored_donors, translate
 
 ROOT = Path(__file__).resolve().parents[1]
 router = APIRouter(prefix='/api/mrna', tags=['mRNA'])
@@ -657,3 +658,118 @@ def export(identifier:str, format:Literal['json','csv','fasta','dbn','fragments-
         content='\n'.join(chunks)+'\n';mime='text/plain'
     extension={'fragments-fasta':'fragments.fasta','fragments-csv':'fragments.csv'}.get(format,format)
     return Response(content,media_type=mime,headers={'Content-Disposition':f'attachment; filename="junction-mrna-{identifier[:8]}.{extension}"'})
+
+
+class ReuseInput(BaseModel):
+    name: str = Field('', max_length=120)
+    sequence: str = Field(min_length=1, max_length=24000)
+    # A protein input is already the match key, so it skips translation. Without
+    # this the sequence fails the ACGT check and the kind that matches most
+    # easily is the one kind that never matches at all.
+    kind: Literal['nucleotide', 'protein'] = 'nucleotide'
+    parameters: Parameters | None = None
+    assembly: FragmentAssembly | None = None
+
+    @field_validator('sequence')
+    @classmethod
+    def tidy(cls, value):
+        # Deliberately not rejecting non-ACGT here: an input the user is still
+        # editing should come back with a reason, not a validation error that
+        # loses the rest of the batch.
+        return ''.join(value.split()).upper()
+
+
+class ReuseRequest(BaseModel):
+    inputs: list[ReuseInput] = Field(min_length=1, max_length=32)
+    parameters: Parameters = Field(default_factory=Parameters)
+
+
+def input_protein(item):
+    """The protein this input encodes, and each donor fragment's span in its CDS."""
+    if item.kind == 'protein':
+        if set(item.sequence)-set('ACDEFGHIKLMNPQRSTVWY*'):
+            raise ValueError('Protein inputs must use the standard 20 amino acids and optional terminal *.')
+        return item.sequence, []
+    coding, spans = input_coding(item)
+    return translate(coding), spans
+
+
+def input_coding(item):
+    """The input's coding sequence, and each donor fragment's span within it."""
+    if item.assembly is None:
+        return item.sequence, []
+    prepared = prepare_assembly(item.assembly.model_dump())
+    coding = prepared['sequence']
+    start, end = prepared['cds_start']-1, prepared['cds_end']
+    features = {feature['fragment_index']: feature
+                for feature in prepared['_result']['features']
+                if feature.get('source') == 'fragment'}
+    spans = []
+    for index in range(len(item.assembly.fragments)):
+        feature = features.get(index)
+        begin, finish = (max(start, feature['start']+4), min(end, feature['end'])) if feature else (0, 0)
+        if begin >= finish:
+            spans.append(None)
+            continue
+        low, high = begin-start, finish-start
+        if prepared['frame'] < 0:
+            low, high = len(coding)-high, len(coding)-low
+        spans.append((low+1, high))
+    return coding, spans
+
+
+def promoted_rows(db, sequences):
+    """Library fragments holding a remembered donor's DNA, keyed by that DNA."""
+    found = {}
+    sequences = [dna for dna in sequences if dna]
+    for position in range(0, len(sequences), 200):
+        chunk = sequences[position:position+200]
+        marks = ','.join('?'*len(chunk))
+        rows = db.execute(
+            'SELECT id,plate_id,well,location,sequence,construct_sequence FROM fragments'
+            f' WHERE archived_at IS NULL AND (construct_sequence IN ({marks}) OR sequence IN ({marks}))',
+            chunk+chunk).fetchall()
+        for row in rows:
+            place = {'id': row['id'], 'plate_id': row['plate_id'], 'well': row['well'],
+                     'location': row['location']}
+            for dna in (row['construct_sequence'], row['sequence']):
+                if dna and dna not in found:
+                    found[dna] = place
+    return found
+
+
+@router.post('/reuse')
+def reuse_lookup(payload: ReuseRequest):
+    """What this user's own saved worksheets already optimised for these inputs."""
+    owner = user_id()
+    with store.connection() as db:
+        donors = stored_donors(db, owner)
+        promoted = promoted_rows(db, {donor['dna'] for donor in donors})
+    defaults = Parameters().model_dump()
+    answers = []
+    for item in payload.inputs:
+        try:
+            protein, spans = input_protein(item)
+        except (InvalidAssembly, ValueError) as error:
+            answers.append({'name': item.name, 'reason': str(error), 'reuse': []})
+            continue
+        settings = (item.parameters or payload.parameters).model_dump()
+        entries = []
+        for hit in match(protein, donors):
+            donor = hit['donor']
+            stored = donor.get('parameters') or {}
+            differences = settings_differences(stored, settings)
+            entries.append({
+                'fragment_id': donor.get('fragment_id'),
+                'fragment_name': donor.get('fragment_name', ''),
+                'cds_start': hit['cds_start'], 'cds_end': hit['cds_end'],
+                'codons': hit['codon_end']-hit['codon_start']+1,
+                'organism': stored.get('organism', defaults['organism']),
+                'objective': stored.get('objective', defaults['objective']),
+                'state': 'differs' if differences else 'equivalent',
+                'differences': differences, 'source': donor.get('source'),
+                'promoted': promoted.get(donor['dna']),
+                'fragment_indexes': [index for index, span in enumerate(spans)
+                                     if span and span[0] <= hit['cds_end'] and hit['cds_start'] <= span[1]]})
+        answers.append({'name': item.name, 'reason': None, 'reuse': entries})
+    return {'inputs': answers}

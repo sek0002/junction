@@ -257,3 +257,20 @@
   #mrna .mrna-enzyme-entry.has-ink input { color:CanvasText; }
   .mrna-enzyme-ink { visibility:hidden; }
 }
+/* Reuse states: an already-optimised donor region, and whether its settings still agree. */
+.mrna-reuse-marker{display:block;font-size:10px;line-height:1;margin-top:2px;color:var(--muted)}
+.mrna-reuse-marker[data-reuse-state="equivalent"]{color:var(--green)}
+.mrna-reuse-marker[data-reuse-state="differs"]{color:var(--amber)}
+.mrna-fixed-fragment[data-reuse-state="equivalent"]{box-shadow:inset 0 0 0 1px var(--green)}
+.mrna-fixed-fragment[data-reuse-state="differs"]{box-shadow:inset 0 0 0 1px var(--amber)}
+.mrna-reuse-band{position:relative;height:14px;margin:6px 0 0;border-radius:7px;background:var(--soft)}
+.mrna-reuse-band>span{position:absolute;top:0;height:100%;border-radius:7px;background:var(--green);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:9px;line-height:1;color:#fff}
+.mrna-reuse-band>span[data-reuse-state="differs"]{background:var(--amber)}
+.mrna-reuse-list{display:grid;gap:6px;margin-top:8px}
+.mrna-reuse-card{border:1px solid var(--line);border-left:3px solid var(--green);border-radius:8px;padding:8px;font-size:11px;text-align:left}
+.mrna-reuse-card.is-differs{border-left-color:var(--amber)}
+.mrna-reuse-card h4{margin:0 0 2px;font-size:11px}
+.mrna-reuse-card p{margin:2px 0}
+.mrna-reuse-differs{color:var(--amber)}
+:root[data-theme="dark"] .mrna-reuse-band{background:rgba(255,255,255,.12)}
+:root[data-theme="dark"] .mrna-reuse-card{background:rgba(255,255,255,.04)}

@@ -134,6 +134,10 @@ def initialize():
             db.execute('ALTER TABLE saved_worksheets ADD COLUMN pdf_history_id TEXT')
         if 'starred' not in worksheet_columns:
             db.execute('ALTER TABLE saved_worksheets ADD COLUMN starred INTEGER NOT NULL DEFAULT 0')
+        if 'donor_index' not in worksheet_columns:
+            # Nullable by design: NULL means not computed yet, which is not the
+            # same as computed and holding no reusable donors.
+            db.execute('ALTER TABLE saved_worksheets ADD COLUMN donor_index TEXT')
         if 'context_version' not in {row['name'] for row in db.execute('PRAGMA table_info(user_workspaces)')}:
             db.execute('ALTER TABLE user_workspaces ADD COLUMN context_version INTEGER NOT NULL DEFAULT 0')
         columns={r['name'] for r in db.execute('PRAGMA table_info(auth_users)')}
