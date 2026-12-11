@@ -136,6 +136,43 @@ def match(protein, donors, *, minimum_codons=MINIMUM_REUSE_CODONS):
     return found
 
 
+# Why a donor cannot replace an assembly fragment. User-facing and consumed
+# verbatim by the browser, so later code cites these rather than restating them.
+BLOCK_NO_CODONS = 'This donor contributes no whole codons to the coding sequence.'
+BLOCK_DIFFERENT_SPAN = 'The optimised fragment covers a different span of this donor.'
+BLOCK_DIFFERENT_OVERHANGS = 'The optimised fragment has different fusion overhangs.'
+BLOCK_DIFFERENT_LENGTH = 'The optimised fragment is a different length.'
+
+
+def interior_codons(span):
+    """The whole-codon sub-range of a 1-based inclusive CDS span, or None."""
+    if span is None:
+        return None
+    start, end = span
+    first = start + (-(start - 1)) % 3      # first nucleotide opening a codon
+    last = end - end % 3                    # last nucleotide closing a codon
+    return (first, last) if last > first else None
+
+
+def substitution_block(donor, hit, chip):
+    """Why this donor cannot replace that assembly fragment, or None when it can.
+
+    Overhangs are checked before length so a genuinely incompatible fragment is
+    named as incompatible rather than as the wrong size.
+    """
+    interior = interior_codons(chip.get('span'))
+    if interior is None:
+        return BLOCK_NO_CODONS
+    if (hit['cds_start'], hit['cds_end']) != interior:
+        return BLOCK_DIFFERENT_SPAN
+    if (chip['left_overhang'] != donor['left_overhang']
+            or chip['right_overhang'] != donor['right_overhang']):
+        return BLOCK_DIFFERENT_OVERHANGS
+    if len(donor['dna']) != chip['length']:
+        return BLOCK_DIFFERENT_LENGTH
+    return None
+
+
 def settings_differences(stored, current):
     """Named optimisation parameters that differ and could change the DNA.
 

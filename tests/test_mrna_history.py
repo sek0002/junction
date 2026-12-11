@@ -9,8 +9,8 @@ from uuid import uuid4
 from app import database as store
 from app.mrna_fragments import prepare_assembly, project_fragments
 from app.mrna_history import (
-    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, match,
-    settings_differences, stored_donors, translate)
+    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, interior_codons,
+    match, settings_differences, stored_donors, substitution_block, translate)
 
 # Twenty-four varied codons, so a donor's protein is long enough to reuse and
 # distinctive enough that the fixtures below control where it repeats.
@@ -382,3 +382,54 @@ class SliceTests(unittest.TestCase):
     def test_index_version_is_two(self):
         self.assertEqual(INDEX_VERSION, 2)
         self.assertEqual(build_index({'workspace': {}})['version'], 2)
+
+
+def chip_for(donor, hit):
+    """The chip a donor was taken from."""
+    return {'span': (hit['cds_start'], hit['cds_end']),
+            'left_overhang': donor['left_overhang'],
+            'right_overhang': donor['right_overhang'],
+            'length': len(donor['dna'])}
+
+
+class FitTests(unittest.TestCase):
+    def fixture(self):
+        donor = build_index(worksheet_payload(rows=[optimised_row()]))['donors'][0]
+        hit = match(translate(PLAIN_CDS), [donor])[0]
+        return donor, hit
+
+    def test_interior_codons_trims_to_whole_codons(self):
+        self.assertEqual(interior_codons((2, 10)), (4, 9))
+        self.assertEqual(interior_codons((1, 9)), (1, 9))
+        self.assertIsNone(interior_codons((2, 3)))
+        self.assertIsNone(interior_codons(None))
+
+    def test_a_matching_donor_fits_its_own_chip(self):
+        donor, hit = self.fixture()
+        self.assertIsNone(substitution_block(donor, hit, chip_for(donor, hit)))
+
+    def test_different_overhangs_are_named(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'left_overhang': 'AAAA'}
+        self.assertIn('fusion overhangs', substitution_block(donor, hit, chip))
+
+    def test_a_different_length_is_named(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'length': 1}
+        self.assertIn('different length', substitution_block(donor, hit, chip))
+
+    def test_overhangs_are_named_before_length(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'right_overhang': 'AAAA', 'length': 1}
+        self.assertIn('fusion overhangs', substitution_block(donor, hit, chip))
+
+    def test_a_partial_span_is_named(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'span': (1, len(PLAIN_CDS))}
+        self.assertIn('different span', substitution_block(donor, hit, chip))
+
+    def test_a_chip_with_no_whole_codons_is_named(self):
+        donor, hit = self.fixture()
+        for span in (None, (2, 3)):
+            chip = chip_for(donor, hit) | {'span': span}
+            self.assertIn('no whole codons', substitution_block(donor, hit, chip))
