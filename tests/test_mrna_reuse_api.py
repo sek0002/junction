@@ -256,6 +256,34 @@ class PromotedRowTests(ReuseEndpointTests):
         self.assertEqual(entry['promoted']['id'], promoted)
         self.assertEqual(entry['versions'][0]['promoted']['id'], promoted)
 
+    def versions_in(self, *stocked):
+        """Save two candidates of fragment 1; stock the DNA of those indexed in `stocked`."""
+        rows = [optimised_row(PLAIN_CDS, name='Design 1'),
+                optimised_row(SYNONYMOUS_CDS, name='Design 2')]
+        dnas = [build_index(worksheet_payload(rows=[row]))['donors'][0]['dna'] for row in rows]
+        ids = {i: self.insert_fragment(sequence=dnas[i], plate_id=f'P{i}', well='A1')
+               for i in stocked}
+        self.save_worksheet(worksheet_payload(rows=rows))
+        [entry] = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1]
+        self.assertEqual(len(entry['versions']), 2)
+        return entry, dnas, ids
+
+    def test_versions_in_different_wells_leave_the_entry_unplaced(self):
+        entry, dnas, ids = self.versions_in(0, 1)
+        self.assertIsNone(entry['promoted'])
+        for version in entry['versions']:
+            self.assertEqual(version['promoted']['id'], ids[dnas.index(version['dna'])])
+
+    def test_one_promoted_version_does_not_place_the_entry(self):
+        entry, dnas, ids = self.versions_in(0)
+        self.assertIsNone(entry['promoted'])
+        self.assertEqual(sorted(v['promoted'] is None for v in entry['versions']), [False, True])
+
+    def test_unplaced_versions_give_an_unplaced_entry(self):
+        entry, _, _ = self.versions_in()
+        self.assertIsNone(entry['promoted'])
+        self.assertTrue(all(v['promoted'] is None for v in entry['versions']))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -828,9 +828,12 @@ def reuse_lookup(payload: ReuseRequest):
                 'promoted': promoted.get(donor['dna'])})
         for entry in entries.values():
             entry['versions'].sort(key=lambda version: (
-                version['input_name'], version['candidate_name'], version['changed_nt']))
-            # The card's own stock is the preferred version's; each version
-            # still carries its own, since it resolves on that version's DNA.
-            entry['promoted'] = entry['versions'][0]['promoted']
+                version['input_name'], version['candidate_name'], version['changed_nt'],
+                version['dna']))
+            # A stock is named for the card only when every version agrees on
+            # it; otherwise the card would assert a tube that does not hold the
+            # DNA the user may pick. Each version still carries its own.
+            stocks = [version['promoted'] for version in entry['versions']]
+            entry['promoted'] = stocks[0] if all(stock == stocks[0] for stock in stocks) else None
         answers.append({'name': item.name, 'reason': None, 'reuse': list(entries.values())})
     return {'inputs': answers}
