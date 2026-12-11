@@ -17,8 +17,9 @@ CODON_TABLE = {''.join(codon): amino_acid
 # Shorter reuse proposals are common by chance and would make the states noise.
 MINIMUM_REUSE_CODONS = 20
 
+# Version 2 added each donor's CDS-sense DNA (`cds_slice`).
 # Bump when extraction changes; stored indexes below this are rebuilt on read.
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 
 
 def translate(dna):
@@ -64,12 +65,13 @@ def _row_donors(row):
         last = (offset + share) // 3        # one past the last such codon
         if last <= first:
             continue
-        protein = translate(cds[first * 3:last * 3])
+        cds_slice = cds[first * 3:last * 3]
+        protein = translate(cds_slice)
         if len(protein) < MINIMUM_REUSE_CODONS:
             continue
         donors.append({
             'fragment_id': fragment.get('id'), 'fragment_name': fragment.get('name', ''),
-            'protein': protein, 'dna': fragment['sequence'],
+            'protein': protein, 'cds_slice': cds_slice, 'dna': fragment['sequence'],
             'left_overhang': fragment.get('left_overhang', ''),
             'right_overhang': fragment.get('right_overhang', ''),
             'parameters': row.get('parameters') or {},

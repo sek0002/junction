@@ -122,7 +122,7 @@ class TranslationTests(unittest.TestCase):
 
     def test_constants_match_the_specification(self):
         self.assertEqual(MINIMUM_REUSE_CODONS, 20)
-        self.assertEqual(INDEX_VERSION, 1)
+        self.assertEqual(INDEX_VERSION, 2)
 
 
 if __name__ == '__main__':
@@ -237,6 +237,13 @@ class StoredDonorTests(unittest.TestCase):
         self.write(identifier, 'payload', 'not json at all')
         self.assertEqual(len(self.donors()), first)
 
+    def test_part_one_indexes_are_rebuilt(self):
+        identifier = self.save(json.dumps(worksheet_payload(rows=[optimised_row()])))
+        self.write(identifier, 'donor_index',
+                   json.dumps({'version': 1, 'donors': [{'protein': 'M' * 25}]}))
+        self.assertTrue(all('cds_slice' in d for d in self.donors()))
+        self.assertTrue(self.donors())
+
     def test_stale_version_is_rebuilt(self):
         identifier = self.save()
         self.write(identifier, 'donor_index', json.dumps({'version': 0, 'donors': []}))
@@ -306,22 +313,30 @@ def distinct_cds(codons=46):
     return 'ATG' + ''.join(pool[:codons]) + 'TAA'
 
 
+def reverse_frame_row():
+    """An optimised row whose CDS sits on the minus strand of the assembled molecule.
+
+    Returns the row with the prepared assembly it came from.
+    """
+    forward = assembly(distinct_cds())
+    flipped = dict(forward, fragments=[
+        dict(fragment, sequence=reverse_complement(fragment['sequence']))
+        for fragment in reversed(forward['fragments'])])
+    prepared = prepare_assembly(flipped)
+    coding = prepared['sequence']
+    row = {'strategy': 'design', 'name': 'Reverse design',
+           'input_name': 'Construct', 'cds': coding, 'protein': translate(coding),
+           'parameters': dict(PARAMETERS), 'assembly': prepared['assembly'],
+           'fragment_output': project_fragments(prepared['assembly'], coding)}
+    return row, prepared
+
+
 class ReverseFrameTests(unittest.TestCase):
     """A worksheet whose CDS sits on the minus strand of the assembled molecule."""
 
     def setUp(self):
-        cds = distinct_cds()
-        forward = assembly(cds)
-        flipped = dict(forward, fragments=[
-            dict(fragment, sequence=reverse_complement(fragment['sequence']))
-            for fragment in reversed(forward['fragments'])])
-        self.prepared = prepare_assembly(flipped)
-        coding = self.prepared['sequence']
-        self.protein = translate(coding)
-        self.row = {'strategy': 'design', 'name': 'Reverse design',
-                    'input_name': 'Construct', 'cds': coding, 'protein': self.protein,
-                    'parameters': dict(PARAMETERS), 'assembly': self.prepared['assembly'],
-                    'fragment_output': project_fragments(self.prepared['assembly'], coding)}
+        self.row, self.prepared = reverse_frame_row()
+        self.protein = self.row['protein']
 
     def test_the_fixture_really_is_reversed(self):
         self.assertLess(self.prepared['frame'], 0)
@@ -341,3 +356,29 @@ class ReverseFrameTests(unittest.TestCase):
         self.assertLessEqual(places['Part A'][1], places['Part B'][0])
         covered = sum(end - start for start, end in places.values())
         self.assertGreater(covered, len(self.protein) * 0.9)
+
+
+class SliceTests(unittest.TestCase):
+    def test_slice_translates_to_the_stored_protein(self):
+        donors = build_index(worksheet_payload(rows=[optimised_row()]))['donors']
+        self.assertTrue(donors)
+        for donor in donors:
+            self.assertEqual(translate(donor['cds_slice']), donor['protein'])
+
+    def test_slice_is_the_cds_orientation_of_the_donor_dna(self):
+        for donor in build_index(worksheet_payload(rows=[optimised_row()]))['donors']:
+            physical = donor['dna']
+            self.assertTrue(donor['cds_slice'] in physical
+                            or reverse_complement(donor['cds_slice']) in physical)
+
+    def test_reverse_frame_donors_store_a_cds_sense_slice(self):
+        row, _ = reverse_frame_row()
+        donors = build_index(worksheet_payload(rows=[row]))['donors']
+        self.assertTrue(donors)
+        for donor in donors:
+            self.assertEqual(translate(donor['cds_slice']), donor['protein'])
+            self.assertIn(reverse_complement(donor['cds_slice']), donor['dna'])
+
+    def test_index_version_is_two(self):
+        self.assertEqual(INDEX_VERSION, 2)
+        self.assertEqual(build_index({'workspace': {}})['version'], 2)
