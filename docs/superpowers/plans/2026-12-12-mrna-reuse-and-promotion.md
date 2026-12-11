@@ -286,8 +286,9 @@ git commit -m "feat: decide whether an optimised donor fits an assembly chip"
     `'This region spans more than one donor fragment.'` when the match
     overlaps several chips;
   - `'versions': [{'dna': str, 'cds_slice': str, 'changed_nt': int,
-    'candidate_name': str, 'promoted': object | None}]` — never empty,
-    ordered by `changed_nt` ascending then `candidate_name`.
+    'input_name': str, 'candidate_name': str, 'promoted': object | None}]`
+    — never empty, ordered by `input_name`, then `candidate_name`, then
+    `changed_nt`.
 
 **Why `versions` is a list, and the defect it fixes.** A saved worksheet
 holds several optimised *candidates* of the same fragment. `build_index`
@@ -316,6 +317,27 @@ preserves a donor's length and overhangs, so every candidate of one fragment
 fits identically; a pathological worksheet where they do not simply forms a
 second entry, with no special case anywhere. `promoted` is per candidate,
 since it resolves on that candidate's `dna`.
+
+**What actually distinguishes two candidates**, measured on the deployed
+server's own worksheets — 14 fragment groups, every one of them with more
+than one candidate — is not the nucleotide count. Those cluster tightly (48,
+50, 51, 51 for one fragment) and are near-interchangeable. Two axes hide
+inside the row's name instead:
+
+- **which parent construct** it was optimised in. The same donor is
+  routinely optimised as part of several different constructs, and someone
+  reusing it in a new design wants the version from the nearest relative.
+- **which strategy** produced it — an individual optimisation, or the joint
+  matched-fragment search, whose output was chosen to suit its siblings.
+
+So `versions` is ordered by `input_name` then `candidate_name`, with
+`changed_nt` only as a tiebreaker, and `input_name` is carried explicitly
+rather than left to be parsed out of `candidate_name`. The row-naming
+convention that puts one inside the other is a display habit, not a
+contract, and a label that silently degrades when it changes is worse than
+one extra field. Across those same 14 groups every
+`(candidate_name, changed_nt)` pair is already unique, so this is about
+making the choice *meaningful*, not about breaking ties.
 - Also produces: `input_coding` returns a third value, `ends`, a list
   parallel to `spans` holding `{'left_overhang', 'right_overhang',
   'length'}` per fragment from `prepare_assembly`'s `_result['fragments']`
@@ -758,7 +780,10 @@ git commit -m "feat: mark optimised fragment families on the Fragments page"
     carrying `data-reuse-version` with one option per version, labelled by
     its `candidate_name` and `changed_nt`.
   - `versionLabel(version) -> string` — `'<candidate name> · <n> nt changed'`,
-    the one thing that tells two candidates of a fragment apart.
+    falling back to `input_name` and then to `'Optimised version'` when the
+    candidate has no name. The candidate name carries both the parent
+    construct and the strategy, so it leads and is never truncated;
+    `changed_nt` trails as the tiebreaker it is.
   - `substituteSequence(sequence, entry, version) -> string` — splices
     `version.cds_slice` into `[entry.cds_start, entry.cds_end]`, 1-based
     inclusive; throws `Error('This region no longer matches the sequence.')`
@@ -791,8 +816,8 @@ itself is private and promotion is the one action that is not.
 - [ ] **Step 1: Write the failing test**
 
 ```js
-const version = { dna: 'AAACCCGGGTTTAAA', cds_slice: 'CCCGGGTTT',
-  changed_nt: 6, candidate_name: 'Design 1', promoted: null };
+const version = { dna: 'AAACCCGGGTTTAAA', cds_slice: 'CCCGGGTTT', changed_nt: 6,
+  input_name: 'mB7H3-mCD28z', candidate_name: 'mB7H3-mCD28z / CAI 1', promoted: null };
 const entry = { ...base, cds_start: 4, cds_end: 12, versions: [version],
   substitute: { kind: 'sequence', fragment_index: null }, substitute_blocked: null };
 
@@ -809,11 +834,18 @@ test('an assembly substitution replaces only its own donor', () => {
 });
 test('several candidates are offered as a choice, not as identical cards', () => {
   const second = { ...version, dna: 'AAACCAGGGTTTAAA', cds_slice: 'CCAGGGTTT',
-    changed_nt: 9, candidate_name: 'Design 2' };
+    changed_nt: 9, input_name: 'hHER2-mCD28z', candidate_name: 'hHER2-mCD28z / CAI 1' };
   const html = panelHtml([{ ...entry, versions: [version, second] }], { canPromote: true });
   assert.match(html, /data-reuse-version/);
-  assert.match(html, /Design 1/); assert.match(html, /Design 2/);
+  assert.match(html, /mB7H3-mCD28z/); assert.match(html, /hHER2-mCD28z/);
   assert.notEqual(versionLabel(version), versionLabel(second));
+});
+test('the label leads with the construct and strategy, not the nt count', () => {
+  const matched = { ...version, candidate_name: 'mB7H3-mCD28z / Matched CAI 1' };
+  assert.match(versionLabel(matched), /^mB7H3-mCD28z \/ Matched CAI 1/);
+  assert.match(versionLabel(matched), /6 nt changed$/);
+  assert.equal(versionLabel({ changed_nt: 0, input_name: '', candidate_name: '' }),
+               'Optimised version');
 });
 test('a single candidate needs no chooser', () => {
   assert.doesNotMatch(panelHtml([entry], { canPromote: true }), /data-reuse-version/);
