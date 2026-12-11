@@ -6,6 +6,7 @@ which `coding_analysis` shows may be absent.
 """
 from __future__ import annotations
 
+import json
 from itertools import product
 
 # Standard genetic code, NCBI translation table 1, in TCAG codon order.
@@ -146,3 +147,40 @@ def settings_differences(stored, current):
     return sorted(name for name, default in defaults.items()
                   if name not in NON_DNA_PARAMETERS
                   and stored.get(name, default) != current.get(name, default))
+
+
+def stored_donors(db, owner):
+    """Every reusable donor from this user's saved mRNA worksheets.
+
+    The index is computed on first read rather than at save time: saving is on
+    the user's critical path and most worksheets are never looked up for reuse.
+    Live worksheets come before archived ones and starred before the rest, so a
+    caller can present them in that order without sorting again.
+    """
+    rows = db.execute(
+        'SELECT id,name,workbench_id,starred,archived_at,updated_at,payload,donor_index'
+        " FROM saved_worksheets WHERE user_id=? AND scope='mrna'"
+        ' ORDER BY archived_at IS NOT NULL,starred DESC,updated_at DESC', (owner,)).fetchall()
+    donors = []
+    for row in rows:
+        index = None
+        if row['donor_index']:
+            try:
+                index = json.loads(row['donor_index'])
+            except ValueError:
+                index = None
+        if not isinstance(index, dict) or index.get('version', 0) < INDEX_VERSION:
+            try:
+                payload = json.loads(row['payload'])
+            except ValueError:
+                payload = {}
+            index = build_index(payload)
+            db.execute('UPDATE saved_worksheets SET donor_index=? WHERE id=?',
+                       (json.dumps(index), row['id']))
+        source = {'worksheet_id': row['id'], 'worksheet_name': row['name'],
+                  'workbench_id': row['workbench_id'], 'starred': bool(row['starred']),
+                  'archived': row['archived_at'] is not None,
+                  'updated_at': row['updated_at']}
+        for donor in index.get('donors') or []:
+            donors.append(dict(donor, source=source))
+    return donors

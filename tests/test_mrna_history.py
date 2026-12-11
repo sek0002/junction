@@ -1,10 +1,16 @@
 """Optimised donor history: translation, extraction, matching and storage."""
+import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
+from uuid import uuid4
 
+from app import database as store
 from app.mrna_fragments import prepare_assembly, project_fragments
 from app.mrna_history import (
     CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, match,
-    settings_differences, translate)
+    settings_differences, stored_donors, translate)
 
 # Twenty-four varied codons, so a donor's protein is long enough to reuse and
 # distinctive enough that the fixtures below control where it repeats.
@@ -175,3 +181,96 @@ class SettingsTests(unittest.TestCase):
         other = dict(PARAMETERS, organism='mus-musculus', gc_global_max=0.6)
         self.assertEqual(settings_differences(PARAMETERS, other),
                          ['gc_global_max', 'organism'])
+
+
+class StoredDonorTests(unittest.TestCase):
+    """Donors recovered from the worksheets one user has saved."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.previous = os.environ.get('GOLDEN_GATE_DB')
+        os.environ['GOLDEN_GATE_DB'] = str(Path(self.folder.name) / 'history.sqlite3')
+        store.initialize()
+        with store.connection() as db:
+            self.owner = db.execute(
+                'SELECT id FROM auth_users ORDER BY id LIMIT 1').fetchone()['id']
+
+    def tearDown(self):
+        if self.previous is None:
+            os.environ.pop('GOLDEN_GATE_DB', None)
+        else:
+            os.environ['GOLDEN_GATE_DB'] = self.previous
+        self.folder.cleanup()
+
+    def save(self, payload=None, *, owner=None, scope='mrna', starred=0, name='mRNA worksheet'):
+        body = json.dumps(worksheet_payload(rows=[optimised_row()])) if payload is None else payload
+        identifier = uuid4().hex
+        with store.connection() as db:
+            db.execute('INSERT INTO saved_worksheets'
+                       '(id,user_id,workbench_id,scope,name,payload,metadata,starred)'
+                       ' VALUES(?,?,?,?,?,?,?,?)',
+                       (identifier, self.owner if owner is None else owner, 'wb-1', scope,
+                        name, body, '{}', starred))
+        return identifier
+
+    def donors(self, owner=None):
+        with store.connection() as db:
+            return stored_donors(db, self.owner if owner is None else owner)
+
+    def column(self, identifier, field):
+        with store.connection() as db:
+            return db.execute(f'SELECT {field} AS value FROM saved_worksheets WHERE id=?',
+                              (identifier,)).fetchone()['value']
+
+    def write(self, identifier, field, value):
+        with store.connection() as db:
+            db.execute(f'UPDATE saved_worksheets SET {field}=? WHERE id=?', (value, identifier))
+
+    def test_computes_and_persists_on_first_read(self):
+        identifier = self.save()
+        self.assertTrue(self.donors())
+        self.assertIsNotNone(self.column(identifier, 'donor_index'))
+
+    def test_second_read_uses_the_stored_index(self):
+        identifier = self.save()
+        first = len(self.donors())
+        self.write(identifier, 'payload', 'not json at all')
+        self.assertEqual(len(self.donors()), first)
+
+    def test_stale_version_is_rebuilt(self):
+        identifier = self.save()
+        self.write(identifier, 'donor_index', json.dumps({'version': 0, 'donors': []}))
+        self.assertTrue(self.donors())
+
+    def test_corrupt_payload_yields_no_donors_without_raising(self):
+        self.save(payload='not json at all')
+        good = self.save()
+        self.assertTrue(self.donors())
+        self.assertEqual({d['source']['worksheet_id'] for d in self.donors()}, {good})
+
+    def test_includes_archived_worksheets_marked_as_such(self):
+        identifier = self.save()
+        self.write(identifier, 'archived_at', '2026-12-01T00:00:00.000Z')
+        self.assertTrue(self.donors()[0]['source']['archived'])
+
+    def test_excludes_other_owners(self):
+        self.save()
+        self.assertEqual(self.donors(owner=self.owner + 1000), [])
+
+    def test_excludes_worksheets_from_other_pages(self):
+        self.save(scope='build')
+        self.assertEqual(self.donors(), [])
+
+    def test_starred_worksheets_come_first(self):
+        self.save(name='Plain')
+        self.save(name='Starred', starred=1)
+        self.assertEqual(self.donors()[0]['source']['worksheet_name'], 'Starred')
+
+    def test_source_carries_the_worksheet_it_came_from(self):
+        identifier = self.save(name='Spike design')
+        source = self.donors()[0]['source']
+        self.assertEqual(source['worksheet_id'], identifier)
+        self.assertEqual(source['worksheet_name'], 'Spike design')
+        self.assertEqual(source['workbench_id'], 'wb-1')
+        self.assertFalse(source['starred'])
+        self.assertFalse(source['archived'])
