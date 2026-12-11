@@ -264,8 +264,10 @@
 .mrna-fixed-fragment[data-reuse-state="equivalent"]{box-shadow:inset 0 0 0 1px var(--green)}
 .mrna-fixed-fragment[data-reuse-state="differs"]{box-shadow:inset 0 0 0 1px var(--amber)}
 .mrna-reuse-band{position:relative;height:14px;margin:6px 0 0;border-radius:7px;background:var(--soft)}
-.mrna-reuse-band>span{position:absolute;top:0;height:100%;border-radius:7px;background:var(--green);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:9px;line-height:1;color:#fff}
-.mrna-reuse-band>span[data-reuse-state="differs"]{background:var(--amber)}
+.mrna-reuse-band>span,.mrna-reuse-band>button{position:absolute;top:0;height:100%;border:0;padding:0;border-radius:7px;background:var(--green);display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:9px;line-height:1;color:#fff}
+.mrna-reuse-band>span[data-reuse-state="differs"],.mrna-reuse-band>button[data-reuse-state="differs"]{background:var(--amber)}
+.mrna-reuse-band>button{cursor:pointer}
+.mrna-reuse-band>button:hover,.mrna-reuse-band>button:focus-visible{box-shadow:inset 0 0 0 2px var(--ink)}
 .mrna-reuse-list{display:grid;gap:6px;margin-top:8px}
 .mrna-reuse-card{border:1px solid var(--line);border-left:3px solid var(--green);border-radius:8px;padding:8px;font-size:11px;text-align:left}
 .mrna-reuse-card.is-differs{border-left-color:var(--amber)}
@@ -274,3 +276,27 @@
 .mrna-reuse-differs{color:var(--amber)}
 :root[data-theme="dark"] .mrna-reuse-band{background:rgba(255,255,255,.12)}
 :root[data-theme="dark"] .mrna-reuse-card{background:rgba(255,255,255,.04)}
+
+/* Which nucleotides the numbers name changes with the Optimise mode. */
+.mrna-preserve-fields{display:grid;grid-template-columns:minmax(0,150px) minmax(0,1fr);gap:10px;margin:12px 0}
+@media(max-width:550px){.mrna-preserve-fields{grid-template-columns:minmax(0,1fr)}}
+/* A chip or band segment is clickable only where a donor can really be used, and
+   the panel it opens has the fragment swap popover's shape, not the hover card's.
+   It sits above that card, which steps aside while the panel is open. */
+.mrna-fixed-fragment[data-reuse-actionable]{cursor:pointer}
+.mrna-fixed-fragment[data-reuse-actionable]:hover,.mrna-fixed-fragment[data-reuse-actionable]:focus-visible{box-shadow:inset 0 0 0 2px var(--green)}
+.mrna-fixed-fragment[data-reuse-actionable][data-reuse-state="differs"]:hover,.mrna-fixed-fragment[data-reuse-actionable][data-reuse-state="differs"]:focus-visible{box-shadow:inset 0 0 0 2px var(--amber)}
+.mrna-reuse-panel{display:flex;flex-direction:column;z-index:140}
+.mrna-reuse-panel .swap-heading{align-items:flex-start}
+.mrna-reuse-status{margin:0 15px 10px;font-size:11px;color:var(--green);overflow-wrap:anywhere}
+.mrna-reuse-items{list-style:none;margin:0;padding:0 15px;display:grid;gap:12px;flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.mrna-reuse-item{border-top:1px solid var(--line);padding-top:12px}
+.mrna-reuse-item:first-child{border-top:0;padding-top:0}
+.mrna-reuse-version,.mrna-reuse-name{display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:550;color:var(--muted)}
+.mrna-reuse-version{margin-top:8px}
+.mrna-reuse-name{flex-basis:100%}
+.mrna-reuse-panel select,.mrna-reuse-panel input{width:100%;font-size:12px}
+.mrna-reuse-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0 2px}
+.mrna-reuse-actions .mrna-reuse-blocked,.mrna-reuse-actions .mrna-reuse-shared,.mrna-reuse-actions .mrna-reuse-place{flex-basis:100%;margin:0;font-size:10px}
+.mrna-reuse-foot{padding:12px 15px;border-top:1px solid var(--line)}
+:root[data-theme="dark"] .mrna-reuse-band>button:hover,:root[data-theme="dark"] .mrna-reuse-band>button:focus-visible{box-shadow:inset 0 0 0 2px #fff}

@@ -204,13 +204,22 @@
   $('preset-save').onclick=async()=>{try{const body={name:$('preset-name').value,settings:presetSettings()};if(parameterPresets.some(p=>p.id===presetSelection))body.id=presetSelection;const p=await request('/api/mrna/parameter-presets',post(body));presetSelection=p.id;await loadParameterPresets();$('preset-status').textContent='Saved '+p.name;renderRecords();save();}catch(error){$('preset-status').textContent=error.message;}};
   $('preset-delete').onclick=async()=>{if(!presetSelection)return;try{await request('/api/mrna/parameter-presets/'+encodeURIComponent(presetSelection),{method:'DELETE'});presetSelection='';$('preset-name').value='';await loadParameterPresets();renderRecords();$('preset-status').textContent='Preset archived. Applied input parameters remain available.';save();}catch(error){$('preset-status').textContent=error.message;}};
   host.addEventListener('change',e=>{if(!e.target.matches('[data-parameter-preset]'))return;const record=records.find(r=>r.id===e.target.closest('[data-record]').dataset.record),preset=parameterPresets.find(p=>p.id===e.target.value);if(!record)return;if(preset){record.preset_id=preset.id;record.preset_name=preset.name;record.preset_parameters=JSON.parse(JSON.stringify(preset.settings.parameters));record.override=true;record.organism=preset.settings.parameters.organism;record.objective=preset.settings.parameters.objective;record.gc_min=preset.settings.parameters.gc_global_min*100;record.gc_max=preset.settings.parameters.gc_global_max*100;record.custom_utrs=true;record.utr5=preset.settings.five_prime_utr;record.utr3=preset.settings.three_prime_utr;}else{record.preset_id='';}renderRecords();save();});
+  // Which set of nucleotides the numbers name changes with the mode, so the
+  // field says so in its own label and placeholder rather than leaving it to be
+  // inferred from a select somewhere above it.
+  const REGION_TEXT={whole:{label:'Preserve CDS regions',placeholder:'1-60, 301-360 · inclusive codon-aligned nt'},
+    regions:{label:'Optimise only these CDS regions',placeholder:'1-60, 301-360 · every other codon is preserved'}};
+  const regionText=record=>REGION_TEXT[record.preserve_mode==='regions'?'regions':'whole'];
+  function preserveControls(record){const text=regionText(record);
+   return `<div class="mrna-preserve-fields"><label>Optimise<select data-field="preserve_mode" aria-label="What to optimise in ${escape(record.name)}"><option value="whole" ${record.preserve_mode==='regions'?'':'selected'}>the whole CDS</option><option value="regions" ${record.preserve_mode==='regions'?'selected':''}>only these regions</option></select></label>`
+    +`<label><span data-preserve-text>${escape(text.label)}</span><input data-field="preserve" value="${escape(record.preserve)}" placeholder="${escape(text.placeholder)}"></label></div>`;}
   function recordUTRControls(record,key,label){return `<label>${label} UTR preset<select data-utr-preset="${key}" aria-label="${label} UTR preset for ${escape(record.name)}">${utrOptions(key,record[key])}</select></label><label>${label} UTR sequence<textarea data-field="${key}" rows="2">${escape(record[key])}</textarea></label>`;}
-  function add(record={}){records.push({id:'input-'+(++sequenceId),name:'Sequence '+sequenceId,sequence:'',kind:'nucleotide',group:'Multiplex 1',override:false,organism:'',objective:'',gc_min:'',gc_max:'',utr5:'',utr3:'',custom_utrs:false,preserve:'',...record,id:'input-'+sequenceId});const added=records[records.length-1];if(added.assembly&&!win.JunctionMRNAFragments.validAssembly(added.assembly))delete added.assembly;}
-  function renderRecords(){syncMatchControls();host.innerHTML=records.map(r=>`<article class="mrna-record" data-record="${escape(r.id)}"><div class="mrna-record-heading"><label>Name<input data-field="name" maxlength="120" value="${escape(r.name)}" aria-label="Sequence name"></label><label>Input type<select data-field="kind" ${r.assembly?'disabled':''}><option value="nucleotide" ${r.kind==='nucleotide'?'selected':''}>DNA / RNA</option><option value="protein" ${r.kind==='protein'?'selected':''}>Protein</option></select></label><button data-remove type="button" aria-label="Remove ${escape(r.name)}">×</button></div>${r.assembly?win.JunctionMRNAFragments.assemblyCards(r,reuseByRecord[r.id])+`<details class="mrna-cds-details" ${r.cds_expanded?'open':''}><summary>CDS sequence</summary>`:''}<textarea data-field="sequence" ${r.assembly?'readonly':''} rows="4" spellcheck="false" aria-label="Coding sequence for ${escape(r.name)}" placeholder="Paste a complete coding sequence">${escape(r.sequence)}</textarea>${r.assembly?'</details>':''}${bandHtml(r)}<div class="mrna-record-info"><span data-length>${normalize(r.sequence).length.toLocaleString()} ${r.kind==='protein'?'aa':'nt'}</span><span>CDS only</span></div>${r.assembly?`<p class="mrna-record-assembly">${r.assembly.fragments.length} donor fragments · CDS ${r.assembly.cds_start}–${r.assembly.cds_end} · frame ${r.assembly.frame>0?'+':''}${r.assembly.frame}. Junction codons, adapters and noncoding DNA are preserved.</p>`:''}<details ${r.expanded?'open':''}><summary>Input-specific parameters</summary>${r.assembly?`<div class="mrna-fields mrna-fields-three"><label>CDS frame<select data-field="assembly_frame">${[['auto','Auto'],['1','+1'],['2','+2'],['3','+3'],['-1','−1'],['-2','−2'],['-3','−3']].map(([v,t])=>`<option value="${v}" ${String(r.assembly_frame??r.assembly.frame)===v?'selected':''}>${t}</option>`).join('')}</select></label><label>CDS start<input type="number" min="1" data-field="assembly_start" value="${escape(r.assembly_start??r.assembly.cds_start)}"></label><label>CDS end<input type="number" min="1" data-field="assembly_end" value="${escape(r.assembly_end??r.assembly.cds_end)}"></label></div><button type="button" class="secondary compact" data-apply-cds>Apply frame / bounds</button>`:''}<label>Multiplex set<input data-field="group" value="${escape(r.group)}" maxlength="100"></label><label>Parameter preset<select data-parameter-preset aria-label="Parameter preset for ${escape(r.name)}">${inputPresetOptions(r)}</select></label><small class="muted">Applies sequence rules and UTRs. Shared modelling controls follow the batch.</small><label class="mrna-check"><input type="checkbox" data-field="override" ${r.override?'checked':''}>Override batch optimisation</label><div class="mrna-fields"><label>Organism<select data-field="organism"><option value="">Batch setting</option><option value="homo-sapiens" ${r.organism==='homo-sapiens'?'selected':''}>Human</option><option value="mus-musculus" ${r.organism==='mus-musculus'?'selected':''}>Mouse</option></select></label><label>Objective<select data-field="objective"><option value="">Batch setting</option><option value="cai" ${r.objective==='cai'?'selected':''}>MaxCAI</option><option value="tai" ${r.objective==='tai'?'selected':''}>MaxtAI · human</option></select></label><label>Global GC min (%)<input type="number" min="0" max="100" data-field="gc_min" placeholder="Batch setting" value="${escape(r.gc_min)}"></label><label>Global GC max (%)<input type="number" min="0" max="100" data-field="gc_max" placeholder="Batch setting" value="${escape(r.gc_max)}"></label></div><label>Preserve CDS regions<input data-field="preserve" value="${escape(r.preserve)}" placeholder="1-60, 301-360 · inclusive codon-aligned nt"></label><label class="mrna-check"><input type="checkbox" data-field="custom_utrs" ${r.custom_utrs?'checked':''}>Use input-specific UTRs</label>${recordUTRControls(r,'utr5','5′')}${recordUTRControls(r,'utr3','3′')}</details></article>`).join('');for(const r of records){if(!r.assembly)continue;const article=[...host.children].find(a=>a.dataset.record===r.id);const body=doc.createElement('div');body.className='mrna-main-card-body';body.id='mrna-card-body-'+r.id;body.hidden=!r.card_expanded;while(article.firstChild)body.append(article.firstChild);body.querySelector('.mrna-record-heading [data-remove]')?.remove();article.classList.add('mrna-assembly-record');article.classList.toggle('is-expanded',Boolean(r.card_expanded));article.innerHTML=win.JunctionMRNAFragments.mainCard(r,{matching:value('match-fragments'),busy});article.append(body);hydrateAssemblyLength(r);}}
+  function add(record={}){records.push({id:'input-'+(++sequenceId),name:'Sequence '+sequenceId,sequence:'',kind:'nucleotide',group:'Multiplex 1',override:false,organism:'',objective:'',gc_min:'',gc_max:'',utr5:'',utr3:'',custom_utrs:false,preserve:'',preserve_mode:'whole',...record,id:'input-'+sequenceId});const added=records[records.length-1];if(added.assembly&&!win.JunctionMRNAFragments.validAssembly(added.assembly))delete added.assembly;}
+  function renderRecords(){syncMatchControls();host.innerHTML=records.map(r=>`<article class="mrna-record" data-record="${escape(r.id)}"><div class="mrna-record-heading"><label>Name<input data-field="name" maxlength="120" value="${escape(r.name)}" aria-label="Sequence name"></label><label>Input type<select data-field="kind" ${r.assembly?'disabled':''}><option value="nucleotide" ${r.kind==='nucleotide'?'selected':''}>DNA / RNA</option><option value="protein" ${r.kind==='protein'?'selected':''}>Protein</option></select></label><button data-remove type="button" aria-label="Remove ${escape(r.name)}">×</button></div>${r.assembly?win.JunctionMRNAFragments.assemblyCards(r,reuseByRecord[r.id])+`<details class="mrna-cds-details" ${r.cds_expanded?'open':''}><summary>CDS sequence</summary>`:''}<textarea data-field="sequence" ${r.assembly?'readonly':''} rows="4" spellcheck="false" aria-label="Coding sequence for ${escape(r.name)}" placeholder="Paste a complete coding sequence">${escape(r.sequence)}</textarea>${r.assembly?'</details>':''}${bandHtml(r)}<div class="mrna-record-info"><span data-length>${normalize(r.sequence).length.toLocaleString()} ${r.kind==='protein'?'aa':'nt'}</span><span>CDS only</span></div>${r.assembly?`<p class="mrna-record-assembly">${r.assembly.fragments.length} donor fragments · CDS ${r.assembly.cds_start}–${r.assembly.cds_end} · frame ${r.assembly.frame>0?'+':''}${r.assembly.frame}. Junction codons, adapters and noncoding DNA are preserved.</p>`:''}<details ${r.expanded?'open':''}><summary>Input-specific parameters</summary>${r.assembly?`<div class="mrna-fields mrna-fields-three"><label>CDS frame<select data-field="assembly_frame">${[['auto','Auto'],['1','+1'],['2','+2'],['3','+3'],['-1','−1'],['-2','−2'],['-3','−3']].map(([v,t])=>`<option value="${v}" ${String(r.assembly_frame??r.assembly.frame)===v?'selected':''}>${t}</option>`).join('')}</select></label><label>CDS start<input type="number" min="1" data-field="assembly_start" value="${escape(r.assembly_start??r.assembly.cds_start)}"></label><label>CDS end<input type="number" min="1" data-field="assembly_end" value="${escape(r.assembly_end??r.assembly.cds_end)}"></label></div><button type="button" class="secondary compact" data-apply-cds>Apply frame / bounds</button>`:''}<label>Multiplex set<input data-field="group" value="${escape(r.group)}" maxlength="100"></label><label>Parameter preset<select data-parameter-preset aria-label="Parameter preset for ${escape(r.name)}">${inputPresetOptions(r)}</select></label><small class="muted">Applies sequence rules and UTRs. Shared modelling controls follow the batch.</small><label class="mrna-check"><input type="checkbox" data-field="override" ${r.override?'checked':''}>Override batch optimisation</label><div class="mrna-fields"><label>Organism<select data-field="organism"><option value="">Batch setting</option><option value="homo-sapiens" ${r.organism==='homo-sapiens'?'selected':''}>Human</option><option value="mus-musculus" ${r.organism==='mus-musculus'?'selected':''}>Mouse</option></select></label><label>Objective<select data-field="objective"><option value="">Batch setting</option><option value="cai" ${r.objective==='cai'?'selected':''}>MaxCAI</option><option value="tai" ${r.objective==='tai'?'selected':''}>MaxtAI · human</option></select></label><label>Global GC min (%)<input type="number" min="0" max="100" data-field="gc_min" placeholder="Batch setting" value="${escape(r.gc_min)}"></label><label>Global GC max (%)<input type="number" min="0" max="100" data-field="gc_max" placeholder="Batch setting" value="${escape(r.gc_max)}"></label></div>${preserveControls(r)}<label class="mrna-check"><input type="checkbox" data-field="custom_utrs" ${r.custom_utrs?'checked':''}>Use input-specific UTRs</label>${recordUTRControls(r,'utr5','5′')}${recordUTRControls(r,'utr3','3′')}</details></article>`).join('');for(const r of records){if(!r.assembly)continue;const article=[...host.children].find(a=>a.dataset.record===r.id);const body=doc.createElement('div');body.className='mrna-main-card-body';body.id='mrna-card-body-'+r.id;body.hidden=!r.card_expanded;while(article.firstChild)body.append(article.firstChild);body.querySelector('.mrna-record-heading [data-remove]')?.remove();article.classList.add('mrna-assembly-record');article.classList.toggle('is-expanded',Boolean(r.card_expanded));article.innerHTML=win.JunctionMRNAFragments.mainCard(r,{matching:value('match-fragments'),busy});article.append(body);hydrateAssemblyLength(r);}}
   const lengthPending=new WeakSet();
   function hydrateAssemblyLength(record){if(Number.isInteger(record.assembled_length)||lengthPending.has(record))return;lengthPending.add(record);const source=record.assembly;request('/api/mrna/assembly/preview',post(source)).then(data=>{if(!records.includes(record)||record.assembly!==source)return;record.assembled_length=data.assembled_sequence.length;const article=[...host.children].find(a=>a.dataset.record===record.id),meta=article?.querySelector('[data-main-meta]');if(meta)meta.textContent=win.JunctionMRNAFragments.mainCardMeta(record);save();}).catch(()=>{});}
   host.addEventListener('toggle',e=>{if(e.target.tagName!=='DETAILS')return;const item=e.target.closest('[data-record]'),record=records.find(r=>r.id===item?.dataset.record);if(record){const key=e.target.classList.contains('mrna-cds-details')?'cds_expanded':'expanded';if(Boolean(record[key])!==e.target.open){record[key]=e.target.open;save();}}},true);
-  host.addEventListener('input',event=>{const item=event.target.closest('[data-record]'),key=event.target.dataset.field;if(!item||!key)return;const record=records.find(r=>r.id===item.dataset.record);record[key]=event.target.type==='checkbox'?event.target.checked:event.target.value;if(key==='utr5'||key==='utr3')item.querySelector(`[data-utr-preset="${key}"]`).innerHTML=utrOptions(key,record[key]);if(key==='name'){const title=item.querySelector('[data-main-name]');if(title)title.textContent=record.name;}if(key.startsWith('assembly_')){record.cds_pending=true;if(key==='assembly_frame'){record.assembly_start='';record.assembly_end='';item.querySelector('[data-field=assembly_start]').value='';item.querySelector('[data-field=assembly_end]').value='';}}item.querySelector('[data-length]').textContent=normalize(record.sequence).length.toLocaleString()+' '+(record.kind==='protein'?'aa':'nt');save();});
+  host.addEventListener('input',event=>{const item=event.target.closest('[data-record]'),key=event.target.dataset.field;if(!item||!key)return;const record=records.find(r=>r.id===item.dataset.record);record[key]=event.target.type==='checkbox'?event.target.checked:event.target.value;if(key==='utr5'||key==='utr3')item.querySelector(`[data-utr-preset="${key}"]`).innerHTML=utrOptions(key,record[key]);if(key==='name'){const title=item.querySelector('[data-main-name]');if(title)title.textContent=record.name;}if(key==='preserve_mode'){const text=regionText(record),field=item.querySelector('[data-field=preserve]');item.querySelector('[data-preserve-text]').textContent=text.label;field.placeholder=text.placeholder;}if(key.startsWith('assembly_')){record.cds_pending=true;if(key==='assembly_frame'){record.assembly_start='';record.assembly_end='';item.querySelector('[data-field=assembly_start]').value='';item.querySelector('[data-field=assembly_end]').value='';}}item.querySelector('[data-length]').textContent=normalize(record.sequence).length.toLocaleString()+' '+(record.kind==='protein'?'aa':'nt');save();});
   host.addEventListener('change',event=>{const key=event.target.dataset.utrPreset;if(key){const record=records.find(r=>r.id===event.target.closest('[data-record]')?.dataset.record),preset=cap?.utrs?.[key]?.find(x=>x.id===event.target.value);if(record&&preset){record[key]=preset.sequence;event.target.closest('[data-record]').querySelector(`[data-field="${key}"]`).value=preset.sequence;save();}return;}if(event.target.matches('select'))event.target.dispatchEvent(new Event('input',{bubbles:true}));});
   host.addEventListener('click',event=>{if(event.target.closest('[data-toggle-assembly],[data-minimise-assembly]')){const article=event.target.closest('[data-record]'),record=records.find(r=>r.id===article.dataset.record);const minimise=Boolean(event.target.closest('[data-minimise-assembly]'));record.card_expanded=minimise?false:!record.card_expanded;article.querySelector('.mrna-main-card-body').hidden=!record.card_expanded;article.classList.toggle('is-expanded',record.card_expanded);article.querySelector('[data-toggle-assembly]').setAttribute('aria-expanded',String(record.card_expanded));article.querySelector('[data-minimise-assembly]').hidden=!record.card_expanded;if(minimise)article.querySelector('[data-toggle-assembly]').focus({preventScroll:true});save();return;}if(event.target.closest('[data-apply-cds]')){const item=event.target.closest('[data-record]'),record=records.find(r=>r.id===item.dataset.record);applyRecordCDS(record,event.target.closest('button'));return;}if(event.target.closest('[data-detach]')){const record=records.find(r=>r.id===event.target.closest('[data-record]').dataset.record);if(record){delete record.assembly;renderRecords();save();}return;}if(event.target.closest('[data-remove]')){records=records.filter(r=>r.id!==event.target.closest('[data-record]').dataset.record);renderRecords();save();}});
   async function applyRecordCDS(record,button){if(!record?.assembly)return;button.disabled=true;showError('');try{const frame=record.assembly_frame??record.assembly.frame;const data=await request('/api/mrna/assembly/preview',post({...record.assembly,frame:frame==='auto'?'auto':Number(frame),cds_start:record.assembly_start===''?null:Number(record.assembly_start??record.assembly.cds_start),cds_end:record.assembly_end===''?null:Number(record.assembly_end??record.assembly.cds_end)}));record.sequence=data.sequence;record.assembly=data.assembly;record.assembly_warnings=data.warnings;record.assembly_frame=data.frame;record.assembly_start=data.cds_start;record.assembly_end=data.cds_end;record.cds_pending=false;renderRecords();save();}catch(e){showError(e.message);}finally{button.disabled=false;}}
@@ -221,13 +230,24 @@
   function recordParameters(record,common){return record.override?{...common,...(record.preset_parameters||{}),organism:record.organism||common.organism,objective:record.objective||common.objective,...(record.gc_min!==''?{gc_global_min:Number(record.gc_min)/100}:{}),...(record.gc_max!==''?{gc_global_max:Number(record.gc_max)/100}:{})}:null;}
   const reuseApi=()=>win.JunctionMRNAReuse;
   // The band carries the same glyph and label as a chip: a pasted CDS must not
-  // be told "settings differ" in colour alone.
-  function bandInner(record){return reuseApi().bands(reuseEntries[record.id]||[],normalize(record.sequence).length).map(b=>{const says='Bases '+b.start+'–'+b.end+' · '+b.label;return `<span data-reuse-state="${escape(b.state)}" style="left:${b.percent_start.toFixed(3)}%;width:${b.percent_width.toFixed(3)}%" title="${escape(says)}"><span aria-hidden="true">${escape(b.glyph)}</span><span class="sr-only">${escape(says)}</span></span>`;}).join('');}
+  // be told "settings differ" in colour alone. It is drawn one entry at a time
+  // so a segment knows which entry it stands for and can open that entry's
+  // actions; a segment with nothing to offer stays inert.
+  function bandInner(record){const length=normalize(record.sequence).length;
+   return (reuseEntries[record.id]||[]).map((entry,index)=>{
+    const [b]=reuseApi().bands([entry],length);
+    if(!b)return '';
+    const says='Bases '+b.start+'–'+b.end+' · '+b.label,usable=Boolean(entry.substitute),tag=usable?'button':'span';
+    const action=usable?` type="button" data-reuse-entry="${index}" data-reuse-actionable="true" aria-haspopup="dialog" aria-expanded="false"`:'';
+    return `<${tag}${action} data-reuse-state="${escape(b.state)}" style="left:${b.percent_start.toFixed(3)}%;width:${b.percent_width.toFixed(3)}%" title="${escape(says)}"><span aria-hidden="true">${escape(b.glyph)}</span><span class="sr-only">${escape(says)}</span></${tag}>`;
+   }).join('');}
   function bandHtml(record){const inner=record.assembly?'':bandInner(record);return `<div class="mrna-reuse-band" data-reuse-band ${inner?'':'hidden'}>${inner}</div>`;}
   // Painted in place rather than re-rendered: a lookup lands while the user is
   // still typing, and rebuilding the article would take their cursor with it.
   function paintReuse(){for(const record of records){const article=[...host.children].find(a=>a.dataset.record===record.id);if(!article)continue;
-    for(const chip of article.querySelectorAll('[data-fragment-index]')){const state=reuseApi().stateFor((reuseByRecord[record.id]||{})[Number(chip.dataset.fragmentIndex)]||[]),mark=reuseApi().markerFor(state);chip.dataset.reuseState=state;const marker=chip.querySelector('.mrna-reuse-marker');if(marker){marker.dataset.reuseState=state;marker.innerHTML=`<span aria-hidden="true">${escape(mark.glyph)}</span><span class="sr-only">${escape(mark.label)}</span>`;}}
+    for(const chip of article.querySelectorAll('[data-fragment-index]')){const entries=(reuseByRecord[record.id]||{})[Number(chip.dataset.fragmentIndex)]||[];const state=reuseApi().stateFor(entries),mark=reuseApi().markerFor(state);chip.dataset.reuseState=state;
+     if(entries.some(entry=>entry&&entry.substitute)){chip.dataset.reuseActionable='true';chip.setAttribute('aria-haspopup','dialog');if(!chip.hasAttribute('aria-expanded'))chip.setAttribute('aria-expanded','false');}
+     else{delete chip.dataset.reuseActionable;chip.removeAttribute('aria-haspopup');chip.removeAttribute('aria-expanded');}const marker=chip.querySelector('.mrna-reuse-marker');if(marker){marker.dataset.reuseState=state;marker.innerHTML=`<span aria-hidden="true">${escape(mark.glyph)}</span><span class="sr-only">${escape(mark.label)}</span>`;}}
     const band=article.querySelector('[data-reuse-band]');if(band){const inner=record.assembly?'':bandInner(record);band.innerHTML=inner;band.hidden=!inner;}}}
   function scheduleReuse(){clearTimeout(reuseTimer);reuseTimer=setTimeout(refreshReuse,700);}
   async function refreshReuse(){
@@ -242,9 +262,187 @@
    if(current!==reuseToken)return;
    const byRecord={},lists={};
    (data.inputs||[]).forEach((answer,position)=>{const record=chosen[position];if(!record)return;const list=Array.isArray(answer.reuse)?answer.reuse:[];lists[record.id]=list;const indexes={};for(const entry of list)for(const index of entry.fragment_indexes||[])(indexes[index]=indexes[index]||[]).push(entry);byRecord[record.id]=indexes;});
-   reuseByRecord=byRecord;reuseEntries=lists;paintReuse();
+   reuseByRecord=byRecord;reuseEntries=lists;paintReuse();refreshReusePanel();
   }
-  function payload(mode){validateEnzymeInput();if(records.some(r=>r.cds_pending))throw Error('Apply the edited CDS frame / bounds before running the batch.');const common=parameters(),matching=mode==='design'&&value('match-fragments');return {name:parameterPresets.find(p=>p.id===presetSelection)?.name||'mRNA design batch',mode,match_fragments:matching,match_record_names:matching?records.filter(r=>r.assembly&&r.match_selected!==false).map(r=>r.name):null,include_individual_optimisations:matching&&value('match-individual'),parameters:common,candidates:n('candidates'),five_prime_utr:value('utr5'),three_prime_utr:value('utr3'),poly_a:n('poly-a'),fold_scope:value('fold-scope'),temperature:n('temperature'),seed:n('seed'),predict_translation:value('translation'),records:records.map(r=>{let ranges=[];if(r.preserve.trim())ranges=r.preserve.split(',').map(x=>{const match=x.trim().match(/^(\d+)\s*-\s*(\d+)$/);if(!match)throw Error('Preserved regions must look like 1-60, 301-360.');return [Number(match[1]),Number(match[2])];});return {name:r.name,sequence:r.sequence,kind:r.kind,group:r.group,preserve_regions:ranges,assembly:r.assembly||null,five_prime_utr:r.custom_utrs?r.utr5:null,three_prime_utr:r.custom_utrs?r.utr3:null,parameters:recordParameters(r,common)};})};}
+  // The hover card hides the moment the pointer leaves its anchor, so the actions
+  // live in a click-opened popover built like the fragment swap: a role="dialog"
+  // anchored at the chip or band segment, dismissed by Escape, an outside
+  // gesture, or the close button, which gives focus back to what opened it.
+  const reusePanel=$('reuse-panel');
+  let reusePanelAnchor=null,reusePanelRecord=null,reusePanelEntries=[],reusePanelLookup=null;
+  const reusePanelOpen=()=>Boolean(reusePanelAnchor);
+  const reuseStatus=message=>{$('reuse-status').textContent=message||'';$('reuse-status').hidden=!message;};
+  function positionReusePanel(){
+   if(!reusePanelAnchor?.isConnected){closeReusePanel();return;}
+   const rect=reusePanelAnchor.getBoundingClientRect(),width=reusePanel.offsetWidth,height=reusePanel.offsetHeight;
+   const below=rect.bottom+9,above=rect.top-height-9;
+   reusePanel.style.left=Math.max(12,Math.min(rect.left,win.innerWidth-width-12))+'px';
+   reusePanel.style.top=Math.max(12,Math.min(below+height<=win.innerHeight-12?below:above,win.innerHeight-height-12))+'px';
+  }
+  function closeReusePanel(restoreFocus=false){
+   const anchor=reusePanelAnchor;
+   reusePanelAnchor=null;reusePanelRecord=null;reusePanelEntries=[];reusePanelLookup=null;
+   reusePanel.classList.add('hidden');reuseStatus('');
+   if(!anchor?.isConnected)return;
+   anchor.setAttribute('aria-expanded','false');
+   if(restoreFocus)anchor.focus({preventScroll:true});
+  }
+  function openReusePanel(record,lookup,anchor){
+   if(reusePanelAnchor===anchor){closeReusePanel(true);return;}
+   const entries=lookup();
+   if(!entries.length)return;
+   closeReusePanel();
+   reusePanelRecord=record;reusePanelLookup=lookup;reusePanelEntries=entries;reusePanelAnchor=anchor;
+   $('reuse-subject').textContent=record.name;
+   renderReusePanel();
+   reusePanel.classList.remove('hidden');
+   anchor.setAttribute('aria-expanded','true');
+   positionReusePanel();
+   $('reuse-close').focus({preventScroll:true});
+  }
+  function renderReusePanel(){
+   const canPromote=Boolean(win.JunctionAccount?.allowed('can_upload'));
+   $('reuse-items').innerHTML=reuseApi().panelHtml(reusePanelEntries,{canPromote});
+   for(const item of $('reuse-items').querySelectorAll('[data-reuse-index]')){
+    const promote=item.querySelector('[data-reuse-promote]');
+    if(!promote)continue;
+    // Left blank, the server names the row from the fragment and its settings.
+    promote.insertAdjacentHTML('beforebegin','<label class="mrna-reuse-name">Library name<input data-reuse-name maxlength="1000" placeholder="Named from the fragment and its settings"></label>');
+    promote.insertAdjacentHTML('afterend','<button type="button" class="secondary compact" data-reuse-promote data-reuse-add'+(canPromote?'':' disabled')+'>Promote and add to assemble</button>');
+   }
+   $('reuse-lock-all').disabled=!(reuseEntries[reusePanelRecord.id]||[]).some(entry=>entry&&entry.substitute);
+  }
+  // A fresh lookup replaces every entry object, so an open panel is rebuilt from
+  // the new answer rather than left holding the old one.
+  function refreshReusePanel(){
+   if(!reusePanelLookup)return;
+   const said=$('reuse-status').textContent;
+   // What the user has already chosen or typed is theirs: a lookup landing
+   // underneath them must not quietly reset the version they picked.
+   const kept=[...$('reuse-items').querySelectorAll('[data-reuse-index]')].map(item=>({
+    chosen:item.querySelector('[data-reuse-version]')?.value||'',
+    options:item.querySelectorAll('[data-reuse-version] option').length,
+    name:item.querySelector('[data-reuse-name]')?.value||''}));
+   reusePanelEntries=reusePanelLookup();
+   if(!reusePanelEntries.length){closeReusePanel();return;}
+   renderReusePanel();
+   kept.forEach((saved,index)=>{
+    const item=$('reuse-items').querySelector('[data-reuse-index="'+index+'"]');
+    if(!item)return;
+    const chooser=item.querySelector('[data-reuse-version]');
+    if(chooser&&saved.chosen&&chooser.options.length===saved.options)chooser.value=saved.chosen;
+    const name=item.querySelector('[data-reuse-name]');
+    if(name&&saved.name)name.value=saved.name;});
+   reuseStatus(said);positionReusePanel();
+  }
+  // The chosen version is the chooser's selection, or the only one on offer.
+  function chosenVersion(item,entry){
+   const versions=Array.isArray(entry.versions)?entry.versions:[],chooser=item.querySelector('[data-reuse-version]');
+   return versions[chooser?Number(chooser.value):0]||null;
+  }
+  const GONE='This optimised version is no longer available. Close the panel and try again.';
+  async function applyReuse(entry,item,button){
+   const record=reusePanelRecord,version=chosenVersion(item,entry);
+   if(!record||!version){reuseStatus(GONE);return;}
+   // An optimised version is DNA, and the reuse coordinates count nucleotides.
+   if(record.kind==='protein'){reuseStatus('An optimised version is a coding sequence. Paste this input as DNA to use one here.');return;}
+   button.disabled=true;reuseStatus('');
+   try{
+    // Read the preserved ranges first: a typo in that field must not leave the
+    // input half substituted.
+    const preserve=reuseApi().formatRanges(reuseApi().addRange(reuseApi().parseRanges(record.preserve),[entry.cds_start,entry.cds_end]));
+    if(record.assembly){
+     const data=await request('/api/mrna/assembly/preview',post(reuseApi().substituteAssembly(record.assembly,entry,version)));
+     record.assembly=data.assembly;record.sequence=data.sequence;record.assembly_warnings=data.warnings;
+     record.assembled_length=data.assembled_sequence.length;record.assembly_frame=data.frame;
+     record.assembly_start=data.cds_start;record.assembly_end=data.cds_end;record.cds_pending=false;
+    // Against the normalised text, because that is the sequence the lookup was
+    // asked about and the coordinates it answered with.
+    }else record.sequence=reuseApi().substituteSequence(normalize(record.sequence),entry,version);
+    record.preserve=preserve;
+    closeReusePanel();renderRecords();save();
+   }catch(error){reuseStatus(error.message);}
+   finally{button.disabled=false;}
+  }
+  async function promoteReuse(entry,item,button,alsoAdd){
+   const version=chosenVersion(item,entry);
+   if(!version){reuseStatus(GONE);return;}
+   // The button follows the entry, which names a stock only when every version
+   // agrees on one. The chosen version is asked again before anything is
+   // written, so an already promoted version is never added a second time.
+   if(version.promoted){reuseStatus('This optimised version is already in the library at '+reuseApi().placeOf(version.promoted)+'.');return;}
+   if(!win.confirm(reuseApi().promoteConfirmation(entry,version)))return;
+   button.disabled=true;reuseStatus('');
+   try{
+    const {fragment}=await request('/api/mrna/promote',post({worksheet_id:entry.worksheet_id,
+     fragment_id:entry.fragment_id??null,dna:version.dna,
+     name:item.querySelector('[data-reuse-name]')?.value.trim()||''}));
+    let said=(fragment.created?'Added “'+fragment.name+'” to the library everyone shares'
+      :'“'+fragment.name+'” already holds this sequence')+' · '+reuseApi().placeOf(fragment)+'.';
+    if(alsoAdd)said+=fragmentBuilder.add(fragment)?' Added to the fragment assembly builder.'
+      :' It could not be added to the fragment assembly builder.';
+    reuseStatus(said);
+    refreshReuse();
+   }catch(error){reuseStatus(error.message);}
+   finally{button.disabled=false;}
+  }
+  // Every reusable region on this input, not only the one the panel was opened on.
+  function lockReusableRegions(){
+   const record=reusePanelRecord;
+   if(!record)return;
+   const usable=(reuseEntries[record.id]||[]).filter(entry=>entry&&entry.substitute);
+   if(!usable.length){reuseStatus('No region of this input can be reused yet.');return;}
+   let ranges;
+   try{ranges=reuseApi().parseRanges(record.preserve);}catch(error){reuseStatus(error.message);return;}
+   for(const entry of usable)ranges=reuseApi().addRange(ranges,[entry.cds_start,entry.cds_end]);
+   record.preserve=reuseApi().formatRanges(ranges);
+   closeReusePanel();renderRecords();save();
+  }
+  reusePanel.addEventListener('click',event=>{
+   const button=event.target.closest('button');
+   if(!button||button.disabled)return;
+   if(button===$('reuse-close')){closeReusePanel(true);return;}
+   if(button===$('reuse-lock-all')){lockReusableRegions();return;}
+   const item=button.closest('[data-reuse-index]'),entry=item&&reusePanelEntries[Number(item.dataset.reuseIndex)];
+   if(!entry)return;
+   if(button.hasAttribute('data-reuse-apply'))applyReuse(entry,item,button);
+   else if(button.hasAttribute('data-reuse-promote'))promoteReuse(entry,item,button,button.hasAttribute('data-reuse-add'));
+  });
+  host.addEventListener('click',event=>{
+   const chip=event.target.closest('[data-fragment-index][data-reuse-actionable]');
+   const segment=chip?null:event.target.closest('[data-reuse-entry]');
+   const article=(chip||segment)?.closest('[data-record]');
+   const record=article&&records.find(r=>r.id===article.dataset.record);
+   if(!record)return;
+   if(chip){const index=Number(chip.dataset.fragmentIndex);
+    openReusePanel(record,()=>(reuseByRecord[record.id]||{})[index]||[],chip);return;}
+   const entry=(reuseEntries[record.id]||[])[Number(segment.dataset.reuseEntry)];
+   if(!entry)return;
+   // Found again by what it covers rather than by position, so a later lookup
+   // cannot quietly swap the panel onto a different donor.
+   openReusePanel(record,()=>(reuseEntries[record.id]||[]).filter(other=>
+    other.fragment_id===entry.fragment_id&&other.cds_start===entry.cds_start&&other.cds_end===entry.cds_end),segment);
+  });
+  const REUSE_ANCHORS='[data-reuse-actionable]';
+  // Dismissed only by a gesture that both starts and ends outside, so dragging a
+  // selection out of the panel does not discard it.
+  let reuseGestureOutside=false;
+  doc.addEventListener('pointerdown',event=>{reuseGestureOutside=reusePanelOpen()&&!event.target.closest('#mrna-reuse-panel')
+   &&(win.PopupControls?win.PopupControls.outside(event,reusePanel.getBoundingClientRect()):true);});
+  doc.addEventListener('click',event=>{
+   const outside=reuseGestureOutside;reuseGestureOutside=false;
+   if(outside&&reusePanelOpen()&&!event.target.closest('#mrna-reuse-panel')&&!event.target.closest(REUSE_ANCHORS))closeReusePanel();});
+  doc.addEventListener('focusin',event=>{
+   if(reusePanelOpen()&&!event.target.closest('#mrna-reuse-panel')&&!event.target.closest(REUSE_ANCHORS))closeReusePanel();});
+  doc.addEventListener('keydown',event=>{if(event.key==='Escape'&&reusePanelOpen()){event.preventDefault();closeReusePanel(true);}});
+  win.addEventListener('scroll',event=>{if(reusePanelOpen()&&!reusePanel.contains(event.target))closeReusePanel();},{capture:true,passive:true});
+  win.addEventListener('resize',()=>closeReusePanel(),{passive:true});
+  function payload(mode){validateEnzymeInput();if(records.some(r=>r.cds_pending))throw Error('Apply the edited CDS frame / bounds before running the batch.');const common=parameters(),matching=mode==='design'&&value('match-fragments');return {name:parameterPresets.find(p=>p.id===presetSelection)?.name||'mRNA design batch',mode,match_fragments:matching,match_record_names:matching?records.filter(r=>r.assembly&&r.match_selected!==false).map(r=>r.name):null,include_individual_optimisations:matching&&value('match-individual'),parameters:common,candidates:n('candidates'),five_prime_utr:value('utr5'),three_prime_utr:value('utr3'),poly_a:n('poly-a'),fold_scope:value('fold-scope'),temperature:n('temperature'),seed:n('seed'),predict_translation:value('translation'),records:records.map(r=>{
+   // One reading of the field for the whole page. In "only these regions" the
+   // numbers name what may change, so what is preserved is everything else.
+   const ranges=reuseApi().parseRanges(r.preserve);
+   const length=normalize(r.sequence).length*(r.kind==='protein'?3:1);
+   return {name:r.name,sequence:r.sequence,kind:r.kind,group:r.group,preserve_regions:r.preserve_mode==='regions'?reuseApi().complementRanges(ranges,length):ranges,assembly:r.assembly||null,five_prime_utr:r.custom_utrs?r.utr5:null,three_prime_utr:r.custom_utrs?r.utr3:null,parameters:recordParameters(r,common)};})};}
   function switchTab(next){tab=['batch','compare','structure','export'].includes(next)?next:'batch';for(const t of ['batch','compare','structure','export']){$(t+'-panel').hidden=t!==tab;$(t+'-tab').classList.toggle('active',t===tab);$(t+'-tab').setAttribute('aria-selected',String(t===tab));}if(tab==='structure'){drawStructure();structureComparer.refreshGC();}if(tab==='export')sequenceExporter.render();save();}
   doc.querySelectorAll('[data-mrna-tab]').forEach((button,index,list)=>{button.onclick=()=>switchTab(button.dataset.mrnaTab);button.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();const target=list[(index+(e.key==='ArrowRight'?1:list.length-1))%list.length];target.focus();target.click();}};});
   function syncMatchControls(){const matching=value('match-fragments'),count=records.filter(r=>r.assembly&&r.match_selected!==false&&!r.cds_pending).length;$('match-fragments').disabled=busy;$('match-individual').disabled=busy||!matching;for(const check of host.querySelectorAll('[data-match-assembly]'))check.disabled=busy||!matching;$('match-selection-note').textContent=matching?`${count} assemblies selected for matching. Unselected inputs keep their input scores${value('match-individual')?' and receive individual optimisations.':'.'}`:'Matching uses selected imported assemblies; individual optimisation applies to the whole batch.';$('run').textContent=matching?(value('match-individual')?'Design matched + individual':'Design matched fragments'):'Design multiplex set';$('run').disabled=busy||!cap?.ready||matching&&count<2;}
@@ -752,7 +950,7 @@
   }
   function restore(saved){reuseByRecord=win.JunctionMRNAReuse.restoreReuse(saved?.reuse);reuseEntries={};structureComparer.restore(saved?.structure_view?.comparison);matchedFragmentFocus=typeof saved?.comparison?.match_fragment_focus==='string'?saved.comparison.match_fragment_focus:'';benchmarkToken++;benchmarkKey='';benchmarkRows=(saved?.benchmarks?.rows||[]).filter(r=>r.benchmark&&validRow(r));benchmarkHidden=new Set(saved?.benchmarks?.hidden||[]);sequenceExporter.restore(saved?.exports);buildImporter.reset();fragmentBuilder.restore(saved?.fragment_assembly);gcView=saved?.comparison?.gc_view&&typeof saved.comparison.gc_view==='object'?saved.comparison.gc_view:{start:1,end:null};gcReference=typeof saved?.comparison?.gc_reference==='string'?saved.comparison.gc_reference:'';sectionState=saved?.sections&&typeof saved.sections==='object'?Object.fromEntries(Object.entries(saved.sections).filter(([,v])=>typeof v==='boolean')):{};sequenceSelection=saved?.structure_view?.selection||null;selectionAnchor=Number.isFinite(sequenceSelection?.start)?sequenceSelection.start:null;gcHidden=new Set(Array.isArray(saved?.comparison?.gc_hidden)?saved.comparison.gc_hidden:[]);$('gc-mode').value=saved?.comparison?.gc_mode==='groups'?'groups':'samples';$('heatmap').checked=saved?.comparison?.heatmap!==false;radarKeys=new Set(Array.isArray(saved?.comparison?.radar_keys)?saved.comparison.radar_keys:paperRadarKeys);radarRanges=restoreRadarRanges(saved?.comparison?.radar_ranges,saved?.comparison?.radar_range_version??1);radarHidden=new Set((Array.isArray(saved?.comparison?.radar_hidden)?saved.comparison.radar_hidden:[]).filter(kind=>['before','after','matched','benchmark'].includes(kind)));radarCandidate=saved?.comparison?.radar_candidate||'';$('radar-pair').innerHTML='';$('layout').value=saved?.structure_view?.layout==='arc'?'arc':'fold';$('arc-size').value=['150','300','600','all'].includes(saved?.structure_view?.arc_size)?saved.structure_view.arc_size:'150';arcRange=null;generation++;clearTimeout(timer);records=[];const draft=saved?.draft;presetSelection=typeof draft?.preset_id==='string'?draft.preset_id:'';$('preset-name').value=draft?.preset_name||'';renderPresetChoices();for(const id of fields){if($(id).type==='checkbox')$(id).checked=Boolean(draft?.fields?.[id]??(id==='match-fragments'?saved?.result?.parameters?.match_fragments:undefined)??defaults[id]);else $(id).value=draft?.fields?.[id]??defaults[id];}renderEnzymeInput();for(const record of (Array.isArray(draft?.records)?draft.records:[]).slice(0,32)){if(record&&typeof record.sequence==='string')add(record);}if(!records.length)add();results=saved?.result&&Array.isArray(saved.result.rows)?saved.result:{rows:[],errors:[]};results.rows=results.rows.filter(validRow).slice(0,160);knownRows=new Set(results.rows.map(r=>r.id));selected=new Set((Array.isArray(saved?.selected)?saved.selected:results.rows.map(r=>r.id)).filter(id=>displayRows().some(r=>r.id===id)));for(const r of benchmarkRows)if(!benchmarkHidden.has(r.id))selected.add(r.id);focus=saved?.focus||results.rows[0]?.id;job=saved?.job_id||null;const savedRange=currentSequenceSelection();base=savedRange?Math.round((savedRange.fold_start+savedRange.fold_end)/2):Math.max(1,Math.min(activeRow()?.fold_sequence.length||1,Number(saved?.structure_view?.position)||1));viewbox=null;setBusy(false);for(const key of ['utr5','utr3'])syncUTR(key);renderRecords();renderResults();if(saved?.translation_cell){$('translation-cell').value=saved.translation_cell;renderResults();}switchTab(saved?.tab||'batch');applySections();win.requestAnimationFrame(refreshCompactGC);}
   function importAssemblies(items){const existing=new Set(records.map(r=>r.build_id).filter(Boolean)),incoming=items.filter(x=>!x.error&&(!x.id||!existing.has(x.id)));const active=records.filter(r=>r.sequence.trim());if(active.length+incoming.length>32)throw Error('Use up to 32 mRNA inputs per batch.');records=active;for(const input of incoming){let name=input.name,suffix=2;while(records.some(r=>r.name===name))name=input.name+' '+suffix++;add({name,sequence:input.sequence,assembly:input.assembly,kind:'nucleotide',build_id:input.id||null,build_cards:input.cards||[],assembled_length:input.assembled_sequence?.length||null,assembly_warnings:input.warnings||[]});}sectionState.inputs=true;applySections();renderRecords();save();return incoming.length;}
-  const buildImporter=win.JunctionMRNAFragments.createBuildImport(win,doc,{request,getRecords:()=>records,onImport:importAssemblies,getReuse:(id,index)=>(reuseByRecord[id]||{})[index]||[]});
+  const buildImporter=win.JunctionMRNAFragments.createBuildImport(win,doc,{request,getRecords:()=>records,onImport:importAssemblies,getReuse:(id,index)=>(reuseByRecord[id]||{})[index]||[],paused:reusePanelOpen});
   const fragmentBuilder=win.JunctionMRNAFragments.create(win,doc,{request,post,onChange:save,onAdd:input=>{try{importAssemblies([input]);$('assembly-summary').textContent+=' Added to mRNA build list.';}catch(e){showError(e.message);}}});
   const structureComparer=win.JunctionMRNAStructureCompare.create(win,doc,{renderStructurePlot,compactGC,gcLabels,drawGCHover,bindGC,gcWindowForBase,describePosition,gcRangeLabel,getRows:displayRows,getPrimary:activeRow,extent:stabilityExtent,ensureProfile,stabilityColor,contrastColor,sequenceRange,selectedPositions,onChange:save,onLayout:()=>win.requestAnimationFrame(()=>{drawStructure();refreshCompactGC();})});
   const sequenceExporter=win.JunctionMRNAExport.create(win,doc,{request,post,getResults:()=>results,getReferences:()=>benchmarkRows,download,csvCell,onChange:save});

@@ -284,3 +284,23 @@ test('the confirmation says the sequence joins the shared library and never name
   assert.match(text, /eGFP-N/);
   assert.doesNotMatch(text, /LNP 2/);
 });
+
+/* A chip only reads as clickable when one of its donors can actually be used. */
+test('a chip with a usable donor is marked actionable', () => {
+  const usable = { state: 'equivalent', substitute: { kind: 'assembly', fragment_index: 0 } };
+  const html = assemblyCards(recordWithTwoFragments(), { 0: [usable] });
+  assert.match(html.split('data-fragment-index="0"')[1], /data-reuse-actionable="true"/);
+});
+test('a chip whose donors are all blocked is not actionable', () => {
+  const blocked = { state: 'differs', substitute: null, substitute_blocked: 'No.' };
+  const html = assemblyCards(recordWithTwoFragments(), { 0: [blocked] });
+  assert.doesNotMatch(html.split('data-fragment-index="0"')[1], /data-reuse-actionable="true"/);
+});
+
+// Refusing to promote a version that is already in the library has to say where
+// it went, in the words the card already uses rather than a second wording.
+test('the library place of a stock is readable on its own', () => {
+  const { placeOf } = require('../app/static/mrna-reuse.js');
+  assert.equal(placeOf({ id: 7, plate_id: 'P3', well: 'B4', location: 'Freezer 2' }), 'Freezer 2 · P3 / B4');
+  assert.equal(placeOf(placed), 'Location not set');
+});

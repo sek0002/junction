@@ -199,7 +199,7 @@
       :'').join('');
   }
 
-  return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,
+  return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,placeOf,
     panelHtml,versionLabel,substituteSequence,substituteAssembly,parseRanges,formatRanges,
     addRange,complementRanges,promoteConfirmation};
 });
