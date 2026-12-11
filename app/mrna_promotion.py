@@ -89,3 +89,27 @@ def promote(db, donor, name):
          json.dumps(metadata, ensure_ascii=False), source_id)).lastrowid
     return {'id': identifier, 'created': True, 'name': name, 'sequence': sequence,
             'construct_sequence': construct}
+
+
+def family(fragments):
+    """Optimisation lineage of the given rows, as a reverse lookup on source_fragment_id.
+
+    Nothing is stored on the original, so archiving either row leaves no dangling
+    pointer. Rows in no lineage are absent. A source not among `fragments` (archived
+    or deleted) still marks its optimised rows, with name None.
+    """
+    by_id = {row['id']: row for row in fragments}
+    result = {}
+    for row in fragments:
+        optimised = (row.get('custom_metadata') or {}).get('optimised')
+        if not isinstance(optimised, dict):
+            continue
+        source = optimised.get('source_fragment_id')
+        if source is None:
+            continue  # nothing to point at, so no lineage to show
+        original = by_id.get(source)
+        result.setdefault(source, {'optimised_versions': 0, 'optimised_from': None})['optimised_versions'] += 1
+        result.setdefault(row['id'], {'optimised_versions': 0, 'optimised_from': None})['optimised_from'] = {
+            'id': source, 'name': original['name'] if original else None,
+            'organism': optimised.get('organism', ''), 'objective': optimised.get('objective', '')}
+    return result

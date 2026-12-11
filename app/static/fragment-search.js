@@ -11,5 +11,19 @@
   }
   function location(fragment,plateLabel=value=>value){return [fragment.location,[plateLabel(fragment.plate_id||''),fragment.well].filter(Boolean).join(' / ')].filter(Boolean).join(' · ')||'Location not set';}
   function stockBadge(fragment){const source=fragment.custom_metadata?.linked_fragment_name;if(!source&&!fragment.custom_metadata?.linked_fragment_id)return '';return `<span class="fragment-search-match linked-stock-flag" title="${esc('Shares DNA with '+(source||'linked fragment')+'; independent stock and volume.')}">Linked stock</span>`;}
-  return {badge,location,stockBadge};
+  // Words duplicated from mrna-reuse.js: this file loads on every page, that one only in the mRNA template.
+  const SPECIES={'homo-sapiens':'Human','mus-musculus':'Mouse'},METHODS={cai:'MaxCAI',tai:'MaxtAI'};
+  function familyBadge(fragment){
+    const count=Number(fragment.optimised_versions)||0,origin=fragment.optimised_from;let label,title;
+    if(origin){
+      const setting=(SPECIES[origin.organism]||origin.organism||'Unknown species')+' · '+(METHODS[origin.objective]||origin.objective||'Unknown method');
+      label='Optimised'+(origin.name?' from '+origin.name:'');
+      title=origin.name?'Already optimised version of '+origin.name+' ('+setting+').':'Already optimised version of a fragment that is no longer in the library ('+setting+').';
+    }else if(count>0){
+      label=count+' optimised version'+(count===1?'':'s');
+      title='Already optimised version'+(count===1?'':'s')+' of this fragment exist in the library; reuse one instead of ordering this again.';
+    }else return '';
+    return `<span class="fragment-search-match optimised-family-flag" title="${esc(title)}">${esc(label)}</span>`;
+  }
+  return {badge,location,stockBadge,familyBadge};
 });

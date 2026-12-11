@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app import database as store
 from app.main import app
-from app.mrna_promotion import default_name
+from app.mrna_promotion import default_name, promote
 from app.version import VERSION
 from test_mrna_history import PLAIN_CDS, SYNONYMOUS_CDS, assembly, optimised_row, worksheet_payload
 import test_mrna_reuse_api as reuse_api
@@ -187,6 +187,64 @@ class PromotionTests(unittest.TestCase):
         entry = self.lookup(PLAIN_CDS)['reuse'][0]
         self.assertEqual(entry['promoted']['id'], promoted['id'])
         self.assertEqual(entry['promoted']['plate_id'], '')
+
+
+class FamilyTests(PromotionTests):
+    # Inherits the fixtures, not the promotion tests' own runs: they are removed below.
+    def promote_second(self):
+        donor = dict(self.donor, dna=self.donor['dna'][::-1], fragment_name='Part A')
+        with store.connection() as db:
+            return promote(db, donor, 'Part A second')['id']
+
+    def rows(self):
+        return {row['id']: row for row in self.client.get('/api/fragments?limit=1000').json()}
+
+    def test_the_original_is_marked_with_its_optimised_count(self):
+        self.promote()
+        self.promote_second()
+        self.assertEqual(self.rows()[1]['optimised_versions'], 2)
+        self.assertIsNone(self.rows()[1]['optimised_from'])
+
+    def test_the_optimised_row_names_what_it_came_from(self):
+        promoted = self.promote().json()['fragment']
+        row = self.rows()[promoted['id']]
+        self.assertEqual(row['optimised_from']['id'], 1)
+        self.assertEqual(row['optimised_from']['name'], 'Part A')
+        self.assertEqual(row['optimised_from']['organism'], 'homo-sapiens')
+        self.assertEqual(row['optimised_versions'], 0)
+
+    def test_an_archived_original_leaves_the_mark_without_a_name(self):
+        promoted = self.promote().json()['fragment']
+        self.archive_fragment(1)
+        origin = self.rows()[promoted['id']]['optimised_from']
+        self.assertIsNone(origin['name'])
+        self.assertEqual(origin['id'], 1)
+
+    def test_an_ordinary_fragment_carries_no_family(self):
+        other = self.insert_fragment('ACGT' * 30, name='Bystander')
+        self.promote()
+        row = [r for r in self.rows().values() if r['name'] == 'Bystander'][0]
+        self.assertEqual(row['optimised_versions'], 0)
+        self.assertIsNone(row['optimised_from'])
+
+    def test_a_row_sharing_dna_without_promotion_joins_no_family(self):
+        self.promote()
+        self.promote()
+        self.assertEqual(self.rows()[1]['optimised_versions'], 1)
+
+    def test_a_source_less_promotion_does_not_break_the_lookup(self):
+        donor = dict(self.donor, dna=self.donor['dna'][::-1], fragment_id=None)
+        with store.connection() as db:
+            promote(db, donor, 'Orphan')
+        rows = self.rows()
+        orphan = [r for r in rows.values() if r['name'] == 'Orphan'][0]
+        self.assertIsNone(orphan['optimised_from'])
+        self.assertEqual(orphan['optimised_versions'], 0)
+        self.assertEqual(rows[1]['optimised_versions'], 0)
+
+
+for _name in [n for n in dir(PromotionTests) if n.startswith('test_')]:
+    setattr(FamilyTests, _name, None)
 
 
 class NamingTests(unittest.TestCase):
