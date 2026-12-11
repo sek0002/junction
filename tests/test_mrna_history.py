@@ -1,7 +1,101 @@
 """Optimised donor history: translation, extraction, matching and storage."""
 import unittest
 
-from app.mrna_history import CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, translate
+from app.mrna_fragments import prepare_assembly, project_fragments
+from app.mrna_history import (
+    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, translate)
+
+# Twenty-four varied codons, so a donor's protein is long enough to reuse and
+# distinctive enough that the fixtures below control where it repeats.
+UNIT = ''.join(['GCT', 'TGC', 'GAT', 'GAA', 'TTT', 'GGA', 'CAT', 'ATT',
+                'AAA', 'CTT', 'ATC', 'AAT', 'CCT', 'CAA', 'CGT', 'TCT',
+                'ACT', 'GTT', 'TGG', 'TAT', 'GCA', 'TGT', 'GAC', 'GAG'])
+OPENING = 'ATG' + UNIT                      # 25 codons, the first donor's share
+PLAIN_CDS = OPENING + UNIT + 'ATTTAA'       # distinct halves
+TANDEM_CDS = OPENING + OPENING + 'ATTTAA'   # the first donor's slice, twice
+PARAMETERS = {'organism': 'homo-sapiens', 'objective': 'cai',
+              'gc_global_min': .4, 'gc_global_max': .7,
+              'avoid_restriction_sites': [], 'avoid_sequences': [],
+              'enable_uridine_depletion': False}
+
+
+def donor(left, target, right):
+    return 'GCGTGGTCTCA' + left + target + right + 'CGAGACCACGCA'
+
+
+def assembly(cds):
+    """Two BsaI donors meeting inside the CDS, as the mRNA page builds them."""
+    dna = 'TTTG' + cds + 'CGAA'
+    cut = len(OPENING) + 4
+    return {'fragments': [
+        {'id': 1, 'name': 'Part A', 'sequence': donor(dna[:4], dna[4:cut], dna[cut:cut + 4])},
+        {'id': 2, 'name': 'Part B', 'sequence': donor(dna[cut:cut + 4], dna[cut + 4:-4], dna[-4:])}],
+        'enzyme': 'BsaI', 'frame': 'auto'}
+
+
+def optimised_row(cds=PLAIN_CDS, name='Design 1', organism='homo-sapiens', **extra):
+    snapshot = assembly(cds)
+    prepared = prepare_assembly(snapshot)
+    coding = prepared['sequence']
+    return {'strategy': 'design', 'name': name, 'input_name': 'Construct',
+            'cds': coding, 'protein': translate(coding),
+            'parameters': dict(PARAMETERS, organism=organism),
+            'assembly': prepared['assembly'],
+            'fragment_output': project_fragments(prepared['assembly'], coding)} | extra
+
+
+def input_row():
+    return optimised_row() | {'strategy': 'input'}
+
+
+def worksheet_payload(rows):
+    return {'workspace': {'mrna': {'result': {'rows': rows}}}}
+
+
+class ExtractionTests(unittest.TestCase):
+    def test_extracts_interior_protein_and_optimised_dna(self):
+        row = optimised_row()
+        index = build_index(worksheet_payload(rows=[row]))
+        first = index['donors'][0]
+        self.assertEqual(index['version'], INDEX_VERSION)
+        self.assertIn(first['protein'], translate(row['cds']))
+        self.assertEqual(first['fragment_id'], 1)
+        self.assertEqual(first['fragment_name'], 'Part A')
+        self.assertEqual(first['parameters']['organism'], 'homo-sapiens')
+        self.assertIn(first['dna'], [f['sequence'] for f in row['fragment_output']['fragments']])
+
+    def test_skips_input_strategy_rows(self):
+        self.assertEqual(build_index(worksheet_payload(rows=[input_row()]))['donors'], [])
+
+    def test_skips_rows_missing_fragment_output(self):
+        row = optimised_row() | {'fragment_output': None}
+        self.assertEqual(build_index(worksheet_payload(rows=[row]))['donors'], [])
+
+    def test_tolerates_rows_from_older_releases(self):
+        rows = [{'strategy': 'design'}, optimised_row()]
+        self.assertEqual(len(build_index(worksheet_payload(rows=rows))['donors']), 2)
+
+    def test_drops_donors_below_the_minimum(self):
+        index = build_index(worksheet_payload(rows=[optimised_row()]))
+        self.assertTrue(index['donors'])
+        self.assertTrue(all(len(d['protein']) >= MINIMUM_REUSE_CODONS
+                            for d in index['donors']))
+
+    def test_deduplicates_identical_donors(self):
+        rows = [optimised_row(), optimised_row(name='Design 2')]
+        donors = build_index(worksheet_payload(rows=rows))['donors']
+        self.assertEqual(len({(d['fragment_id'], d['dna']) for d in donors}), len(donors))
+
+    def test_non_mrna_payload_yields_empty_donors(self):
+        self.assertEqual(build_index({'workspace': {}})['donors'], [])
+
+    def test_repeated_donor_slice_still_extracts_the_right_protein(self):
+        # The first donor's CDS slice occurs twice, so locating it by search
+        # would be ambiguous. Donors tile the CDS in order, so the offset is
+        # known without searching.
+        index = build_index(worksheet_payload(rows=[optimised_row(cds=TANDEM_CDS)]))
+        first = next(d for d in index['donors'] if d['fragment_id'] == 1)
+        self.assertEqual(first['protein'], translate(OPENING))
 
 
 class TranslationTests(unittest.TestCase):

@@ -27,3 +27,77 @@ def translate(dna):
     if set(dna) - set('ACGT'):
         raise ValueError('Coding sequence must contain only A, C, G and T.')
     return ''.join(CODON_TABLE[dna[i:i+3]] for i in range(0, len(dna), 3))
+
+
+def _row_donors(row):
+    """The reusable donors of one optimised result row.
+
+    Donors tile the coding sequence in assembly order, so each one's reading
+    offset is the running total of its predecessors' shares — exact, and
+    without searching for a slice that may occur more than once.
+    """
+    output = row.get('fragment_output')
+    if not output or not output.get('junctions_preserved'):
+        return []
+    cds = row['cds']
+    fragments = output['fragments']
+    shares = [sum(end - start + 1 for start, end in fragment.get('cds_regions') or [])
+              for fragment in fragments]
+    # Donors meet at an overhang that belongs to neither span: it is the
+    # junction codons' territory, preserved rather than reused. Its width comes
+    # from the donor itself, so this holds for any enzyme's overhang length.
+    offsets, running, started = [], 0, False
+    for fragment, share in zip(fragments, shares):
+        if share and started:
+            running += len(fragment.get('left_overhang') or '')
+        offsets.append(running)
+        running += share
+        started = started or bool(share)
+    if running != len(cds):
+        raise ValueError('Donor coding spans do not account for the whole sequence.')
+    reverse = output.get('frame', 1) < 0
+    donors = []
+    for fragment, share, placed in zip(fragments, shares, offsets):
+        offset = len(cds) - placed - share if reverse else placed
+        first = -(-offset // 3)             # first codon wholly inside the donor
+        last = (offset + share) // 3        # one past the last such codon
+        if last <= first:
+            continue
+        protein = translate(cds[first * 3:last * 3])
+        if len(protein) < MINIMUM_REUSE_CODONS:
+            continue
+        donors.append({
+            'fragment_id': fragment.get('id'), 'fragment_name': fragment.get('name', ''),
+            'protein': protein, 'dna': fragment['sequence'],
+            'left_overhang': fragment.get('left_overhang', ''),
+            'right_overhang': fragment.get('right_overhang', ''),
+            'parameters': row.get('parameters') or {},
+            'input_name': row.get('input_name', ''),
+            'candidate_name': row.get('name', ''),
+            'changed_nt': fragment.get('changed_nt', 0)})
+    return donors
+
+
+def build_index(payload):
+    """The reusable donors of a saved worksheet, newest row order preserved.
+
+    Never raises: an unreadable worksheet is an empty index, because this runs
+    while answering a request and a bad row must not cost the user the rest.
+    """
+    try:
+        rows = payload['workspace']['mrna']['result']['rows'] or []
+    except (AttributeError, KeyError, TypeError):
+        rows = []
+    donors, seen = [], set()
+    for row in rows:
+        try:
+            if not isinstance(row, dict) or row.get('strategy') == 'input' or row.get('benchmark'):
+                continue
+            for donor in _row_donors(row):
+                key = (donor['fragment_id'], donor['dna'])
+                if key not in seen:
+                    seen.add(key)
+                    donors.append(donor)
+        except (ValueError, KeyError, TypeError, IndexError):
+            continue
+    return {'version': INDEX_VERSION, 'donors': donors}
