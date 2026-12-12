@@ -186,6 +186,18 @@ class SubstitutionTests(ReuseEndpointTests):
         self.assertEqual(entry['substitute'], {'kind': 'sequence', 'fragment_index': None})
         self.assertIsNone(entry['substitute_blocked'])
 
+    def test_a_protein_input_is_offered_nothing_to_substitute(self):
+        # An optimised version is DNA and the reuse coordinates count nucleotides,
+        # so there is nothing here a protein record could honestly be given.
+        from app.mrna import BLOCK_PROTEIN_INPUT
+        from app.mrna_history import translate
+        self.save_worksheet_with_donor()
+        answer = self.lookup(translate(PLAIN_CDS[:-3]), kind='protein')
+        self.assertTrue(answer['reuse'], answer)
+        for entry in answer['reuse']:
+            self.assertIsNone(entry['substitute'])
+            self.assertEqual(entry['substitute_blocked'], BLOCK_PROTEIN_INPUT)
+
     def test_an_incompatible_chip_is_blocked_with_a_reason(self):
         self.save_worksheet_with_donor()
         entry = self.lookup(PLAIN_CDS, assembly=single_donor_assembly(PLAIN_CDS))['reuse'][0]

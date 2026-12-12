@@ -26,6 +26,11 @@ from .mrna_history import (
 
 # Why a reuse cannot be substituted when it overlaps more than one assembly chip.
 BLOCK_SEVERAL_CHIPS = 'This region spans more than one donor fragment.'
+# Why a protein input is offered no substitution at all. Its coordinates count
+# nucleotides and it has none, so every action that would write DNA or a
+# nucleotide range into it is refused here rather than part way through.
+BLOCK_PROTEIN_INPUT = ('An optimised version is DNA; paste this input as a coding '
+                       'sequence to use one.')
 
 ROOT = Path(__file__).resolve().parents[1]
 router = APIRouter(prefix='/api/mrna', tags=['mRNA'])
@@ -856,8 +861,14 @@ def exclusion_check(payload: ReuseRequest):
                        for item in payload.inputs]}
 
 
-def substitution_for(donor, hit, indexes, spans, ends):
-    """Whether this donor can replace its region in the input: (substitute, why not)."""
+def substitution_for(item, donor, hit, indexes, spans, ends):
+    """Whether this donor can replace its region in the input: (substitute, why not).
+
+    A protein input has no spans for the same reason it has no DNA, so it is
+    refused by kind before the empty-spans case reads as a pasted CDS.
+    """
+    if item.kind == 'protein':
+        return None, BLOCK_PROTEIN_INPUT
     if not spans:
         return {'kind': 'sequence', 'fragment_index': None}, None
     if len(indexes) > 1:
@@ -897,7 +908,7 @@ def reuse_lookup(payload: ReuseRequest):
             source = donor.get('source') or {}
             indexes = [index for index, span in enumerate(spans)
                        if span and span[0] <= hit['cds_end'] and hit['cds_start'] <= span[1]]
-            substitute, blocked = substitution_for(donor, hit, indexes, spans, ends)
+            substitute, blocked = substitution_for(item, donor, hit, indexes, spans, ends)
             entry = {
                 'fragment_id': donor.get('fragment_id'),
                 'fragment_name': donor.get('fragment_name', ''),

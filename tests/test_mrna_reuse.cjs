@@ -479,3 +479,76 @@ test('a protein record measures its locked complement in nucleotides', () => {
     kind: 'protein', sequence: 'MKK' });
   assert.match(note, /4-9/);
 });
+
+/* A protein record's band. Entry coordinates count nucleotides (cds_start is
+   codon*3-2) while the record's own text counts residues, so the band has to be
+   measured against the CDS the residues stand for. */
+const bandSource = mrnaSource.slice(mrnaSource.indexOf('  const reuseKey=entry=>'),
+  mrnaSource.indexOf('  // Painted in place rather than re-rendered'));
+
+function bandFor(record, entries) {
+  const context = vm.createContext({
+    reuseApi: () => Reuse,
+    normalize: text => String(text).replace(/\s/g, '').toUpperCase().replace(/U/g, 'T'),
+    escape: x => String(x ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;',
+      '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+    reuseEntries: { [record.id]: entries },
+  });
+  vm.runInContext(bandSource, context);
+  return context.bandInner(record);
+}
+
+const protein = extra => ({ id: 'input-1', name: 'Sequence 1', kind: 'protein',
+  sequence: 'M'.repeat(100), ...extra });
+
+test('a protein band is measured in the nucleotides its residues stand for', () => {
+  // 100 residues are 300 bases: a band over the last third must be drawn, and
+  // a band over the first tenth must not be drawn three times too wide.
+  const last = bandFor(protein(), [{ cds_start: 271, cds_end: 300, state: 'equivalent' }]);
+  assert.match(last, /width:10\.000%/);
+  assert.match(last, /left:90\.000%/);
+  const first = bandFor(protein(), [{ cds_start: 1, cds_end: 30, state: 'equivalent' }]);
+  assert.match(first, /width:10\.000%/);
+});
+test('a pasted CDS band is still measured in its own bases', () => {
+  const html = bandFor(protein({ kind: 'nucleotide', sequence: 'A'.repeat(300) }),
+    [{ cds_start: 271, cds_end: 300, state: 'equivalent' }]);
+  assert.match(html, /width:10\.000%/);
+  assert.match(html, /left:90\.000%/);
+});
+test('a band segment with nothing to substitute is inert', () => {
+  const html = bandFor(protein(), [{ cds_start: 1, cds_end: 30, state: 'equivalent' }]);
+  assert.doesNotMatch(html, /data-reuse-actionable/);
+  assert.match(html, /^<span /);
+});
+
+/* The lock-all button writes nucleotide ranges into the record's preserve field,
+   so it has to be disabled — not merely apologised to afterwards — for a record
+   no entry can be substituted into. */
+const panelRender = mrnaSource.slice(mrnaSource.indexOf('  function renderReusePanel(){'),
+  mrnaSource.indexOf('  // A fresh lookup replaces every entry object'));
+
+function lockAllButton(record, entries) {
+  const node = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
+  const items = node(), lockAll = { disabled: null }, subject = { textContent: '' };
+  const context = vm.createContext({
+    reuseApi: () => Reuse,
+    win: { JunctionAccount: { allowed: () => true } },
+    $: id => ({ 'reuse-items': items, 'reuse-lock-all': lockAll,
+      'reuse-subject': subject }[id] || node()),
+    reusePanelEntries: entries,
+    reusePanelRecord: record,
+    reuseEntries: { [record.id]: entries },
+  });
+  vm.runInContext(panelRender, context);
+  context.renderReusePanel();
+  return lockAll;
+}
+
+test('lock-all is disabled when no entry of the record can be substituted', () => {
+  const blocked = { ...entry, substitute: null, substitute_blocked: 'An optimised version is DNA.' };
+  assert.equal(lockAllButton(protein(), [blocked]).disabled, true);
+});
+test('lock-all is enabled when a region really can be reused', () => {
+  assert.equal(lockAllButton(pasted(), [entry]).disabled, false);
+});

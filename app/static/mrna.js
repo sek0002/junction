@@ -240,7 +240,9 @@
   // What a band segment stands for, in one form the markup and the panel's
   // lookup both use, so a repainted segment can be recognised as the same one.
   const reuseKey=entry=>[entry.fragment_id??'',entry.cds_start,entry.cds_end].join(':');
-  function bandInner(record){const length=normalize(record.sequence).length;
+  // A protein record's text counts residues while an entry's coordinates count
+  // nucleotides, so the band is measured against the CDS those residues stand for.
+  function bandInner(record){const length=normalize(record.sequence).length*(record.kind==='protein'?3:1);
    return (reuseEntries[record.id]||[]).map((entry,index)=>{
     const [b]=reuseApi().bands([entry],length);
     if(!b)return '';
