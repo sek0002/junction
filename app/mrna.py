@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator, field_validator
 from . import database as store
 from .auth import user_id
-from .mrna_restrictions import canonical_names, supported_names
+from .mrna_restrictions import canonical_names, check_cds_exclusions, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
 from .mrna_promotion import default_name, promote
 from .mrna_history import (
@@ -794,6 +794,54 @@ def promote_donor(payload: PromoteRequest):
         row = db.execute('SELECT plate_id,well,location FROM fragments WHERE id=?', (result['id'],)).fetchone()
     return {'fragment': {'id': result['id'], 'name': result['name'], 'created': result['created'],
                          'plate_id': row['plate_id'], 'well': row['well'], 'location': row['location']}}
+
+
+MANUFACTURE_NOT_CHECKED = 'Manufacture restriction sites · checked during the run'
+
+
+def exclusion_answer(item, settings):
+    """What the web process can say about the CDS this input would submit.
+
+    The manufacture-site list lives in the optimiser's own runtime, so that
+    check is reported as skipped rather than as clean; so is every enzyme when
+    Biopython is missing. Nothing here may import mrnarchitect.
+    """
+    answer = {'name': item.name, 'problems': [], 'checked': [], 'skipped': []}
+    if item.kind == 'protein':
+        answer['skipped'].append('Protein input · no DNA to check until it is optimised')
+        return answer
+    try:
+        coding, _, _ = input_coding(item)
+        translate(coding)  # the same readability test the reuse lookup applies
+    except (InvalidAssembly, ValueError) as error:
+        answer['problems'].append(str(error))
+        return answer
+    try:
+        names = canonical_names(settings['avoid_restriction_sites'])
+    except ModuleNotFoundError:
+        answer['skipped'].extend(settings['avoid_restriction_sites'])
+        names = []
+    except ValueError as error:
+        answer['problems'].append(str(error))
+        names = []
+    for name in names:
+        answer['checked'].append(name)
+        try:
+            check_cds_exclusions(coding, {'avoid_restriction_sites': [name],
+                                          'avoid_manufacture_restriction_sites': False})
+        except ValueError as error:
+            answer['problems'].append(str(error))
+    if settings['avoid_manufacture_restriction_sites']:
+        answer['skipped'].append(MANUFACTURE_NOT_CHECKED)
+    return answer
+
+
+@router.post('/exclusions')
+def exclusion_check(payload: ReuseRequest):
+    """Which of the batch's exclusions the submitted CDS already breaks, and which could not be checked here."""
+    user_id()
+    return {'inputs': [exclusion_answer(item, (item.parameters or payload.parameters).model_dump())
+                       for item in payload.inputs]}
 
 
 def substitution_for(donor, hit, indexes, spans, ends):

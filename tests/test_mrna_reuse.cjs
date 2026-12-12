@@ -426,3 +426,56 @@ test('regions mode refuses an empty field instead of optimising nothing', () => 
     /region to optimise/);
   assert.throws(payloadFor(pasted({ preserve: '', preserve_mode: 'regions' })), /Sequence 1/);
 });
+
+const { exclusionHtml, failureNote } = require('../app/static/mrna-reuse.js');
+
+test('the exclusion note says what it could not check', () => {
+  const html = exclusionHtml({ name: 'Input 1', problems: [], checked: ['BsaI'],
+    skipped: ['Manufacture restriction sites · checked during the run'] });
+  assert.match(html, /BsaI/);
+  assert.match(html, /Manufacture restriction sites/);
+  assert.doesNotMatch(html, /No problems found\./);
+});
+test('a problem is stated plainly', () => {
+  assert.match(exclusionHtml({ name: 'Input 1', problems: ['Excluded BsaI site remains.'],
+    checked: ['BsaI'], skipped: [] }), /Excluded BsaI site remains\./);
+});
+test('nothing skipped and nothing found says only what was checked', () => {
+  const html = exclusionHtml({ name: 'Input 1', problems: [], checked: ['BsaI'], skipped: [] });
+  assert.match(html, /No sites found for BsaI/);
+});
+test('the exclusion note escapes what it was given', () => {
+  const html = exclusionHtml({ name: '<b>x</b>', problems: ['<img src=x onerror=1>'],
+    checked: ['<i>'], skipped: ['<u>'] });
+  assert.doesNotMatch(html, /<img|<i>|<u>|<b>/);
+});
+test('an answer with nothing in it renders nothing', () => {
+  assert.equal(exclusionHtml(null), '');
+  assert.equal(exclusionHtml({ problems: [], checked: [], skipped: [] }), '');
+});
+test('a failed run names the locked regions as a likely cause', () => {
+  const note = failureNote('No solution found.', { preserve: '1-60, 301-360' });
+  assert.match(note, /1-60/); assert.match(note, /301-360/);
+});
+test('a run with nothing locked gets no such note', () => {
+  assert.equal(failureNote('No solution found.', { preserve: '' }), '');
+  assert.equal(failureNote('No solution found.', undefined), '');
+});
+test('in regions mode the locked regions are the complement of the field', () => {
+  const note = failureNote('No solution found.',
+    { preserve: '4-12', preserve_mode: 'regions', sequence: 'A'.repeat(30) });
+  assert.match(note, /1-3/); assert.match(note, /13-30/);
+  assert.doesNotMatch(note, /4-12/);
+});
+test('regions mode that frees everything locks nothing', () => {
+  assert.equal(failureNote('x', { preserve: '1-30', preserve_mode: 'regions',
+    sequence: 'A'.repeat(30) }), '');
+});
+test('an unreadable field gives no note rather than a wrong one', () => {
+  assert.equal(failureNote('x', { preserve: 'abc' }), '');
+});
+test('a protein record measures its locked complement in nucleotides', () => {
+  const note = failureNote('x', { preserve: '1-3', preserve_mode: 'regions',
+    kind: 'protein', sequence: 'MKK' });
+  assert.match(note, /4-9/);
+});

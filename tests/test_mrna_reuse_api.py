@@ -287,3 +287,88 @@ class PromotedRowTests(ReuseEndpointTests):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# Whole codons (36 nt, a multiple of 3) carrying the BsaI site GGTCTC in frame.
+CDS_WITH_BSAI = 'ATG' + 'AAA' * 3 + 'GGTCTC' + 'AAA' * 6 + 'TAA'
+
+
+class ExclusionTests(ReuseEndpointTests):
+    def request_for(self, sequence, **parameters):
+        body = request_for(sequence)
+        body['parameters'].update(parameters)
+        return body
+
+    def exclusions(self, sequence, **parameters):
+        response = self.client.post('/api/mrna/exclusions',
+                                    json=self.request_for(sequence, **parameters))
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()['inputs'][0]
+
+    def test_the_fixture_is_whole_codons_with_a_bsai_site(self):
+        self.assertEqual(len(CDS_WITH_BSAI) % 3, 0)
+        self.assertIn('GGTCTC', CDS_WITH_BSAI)
+
+    def test_a_site_in_the_submitted_cds_is_reported(self):
+        answer = self.exclusions(CDS_WITH_BSAI, avoid_restriction_sites=['BsaI'])
+        self.assertTrue(answer['problems'])
+        self.assertIn('BsaI', answer['problems'][0])
+        self.assertIn('BsaI', answer['checked'])
+
+    def test_a_clean_cds_reports_what_was_checked(self):
+        answer = self.exclusions(PLAIN_CDS, avoid_restriction_sites=['BsaI'])
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(answer['checked'], ['BsaI'])
+        self.assertEqual(answer['skipped'], [])
+
+    def test_only_the_offending_enzyme_is_named_in_a_problem(self):
+        answer = self.exclusions(CDS_WITH_BSAI, avoid_restriction_sites=['BsaI', 'EcoRI'])
+        self.assertEqual(len(answer['problems']), 1)
+        self.assertIn('BsaI', answer['problems'][0])
+        self.assertEqual(answer['checked'], ['BsaI', 'EcoRI'])
+
+    def test_manufacture_sites_are_named_as_not_checked_here(self):
+        answer = self.exclusions(PLAIN_CDS, avoid_manufacture_restriction_sites=True)
+        self.assertEqual(answer['skipped'],
+                         ['Manufacture restriction sites · checked during the run'])
+        self.assertEqual(answer['checked'], [])
+
+    def test_the_web_process_never_loads_the_optimiser(self):
+        # A None entry makes any import of the package raise, so this fails
+        # if the endpoint reaches for it however it was loaded before.
+        from unittest import mock
+        import sys
+        with mock.patch.dict(sys.modules, {'mrnarchitect': None}):
+            answer = self.exclusions(PLAIN_CDS, avoid_manufacture_restriction_sites=True)
+        self.assertEqual(answer['problems'], [])
+
+    def test_without_biopython_every_named_enzyme_is_skipped(self):
+        # Called directly: the request model validates enzyme names with the
+        # same function, so over HTTP the request would never get this far.
+        from unittest import mock
+        from app import mrna
+        item = mrna.ReuseInput(name='Input 1', sequence=PLAIN_CDS)
+        settings = dict(PARAMETERS, avoid_restriction_sites=['BsaI', 'EcoRI'],
+                        avoid_manufacture_restriction_sites=False)
+        with mock.patch('app.mrna.canonical_names', side_effect=ModuleNotFoundError('Bio')):
+            answer = mrna.exclusion_answer(item, settings)
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(answer['checked'], [])
+        self.assertEqual(answer['skipped'], ['BsaI', 'EcoRI'])
+
+    def test_an_unusable_sequence_reports_a_reason_not_an_error(self):
+        response = self.client.post('/api/mrna/exclusions', json=self.request_for('ATGN'))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()['inputs'][0]['problems'])
+
+    def test_a_protein_input_has_no_dna_to_check_and_says_so(self):
+        body = self.request_for('MKKKGLKKKKKKK')
+        body['inputs'][0]['kind'] = 'protein'
+        body['parameters']['avoid_restriction_sites'] = ['BsaI']
+        answer = self.client.post('/api/mrna/exclusions', json=body).json()['inputs'][0]
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(answer['checked'], [])
+        self.assertTrue(answer['skipped'])
+
+    def test_exclusions_require_authentication(self):
+        self.assertEqual(TestClient(app).post('/api/mrna/exclusions', json={}).status_code, 401)

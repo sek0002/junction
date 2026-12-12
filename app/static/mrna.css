@@ -300,3 +300,10 @@
 .mrna-reuse-actions .mrna-reuse-blocked,.mrna-reuse-actions .mrna-reuse-shared,.mrna-reuse-actions .mrna-reuse-place{flex-basis:100%;margin:0;font-size:10px}
 .mrna-reuse-foot{padding:12px 15px;border-top:1px solid var(--line)}
 :root[data-theme="dark"] .mrna-reuse-band>button:hover,:root[data-theme="dark"] .mrna-reuse-band>button:focus-visible{box-shadow:inset 0 0 0 2px #fff}
+.mrna-exclusions{margin:6px 0 0;padding:8px 10px;border-radius:7px;background:var(--soft);font-size:13px}
+.mrna-exclusions p{margin:2px 0}
+.mrna-exclusions.has-problems{box-shadow:inset 3px 0 0 var(--amber)}
+.mrna-exclusion-problem{color:var(--amber);font-weight:600}
+.mrna-exclusion-skipped{color:var(--muted)}
+.mrna-error-note{display:block;margin-top:2px;color:var(--muted)}
+:root[data-theme="dark"] .mrna-exclusions{background:rgba(255,255,255,.06)}

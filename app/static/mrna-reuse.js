@@ -203,6 +203,37 @@
         +(version.promoted?' · in the library':''))}</option>`).join('')+'</select></label>';
   }
 
+  // What the web process could and could not check, in that order. A clean
+  // answer says which enzymes were looked for; it never says "all clear", because
+  // the manufacture-site list is only checked when the run itself starts.
+  function exclusionHtml(answer){
+    const problems=(answer&&answer.problems)||[],checked=(answer&&answer.checked)||[],skipped=(answer&&answer.skipped)||[];
+    if(!problems.length&&!checked.length&&!skipped.length)return '';
+    const lines=problems.map(text=>`<p class="mrna-exclusion-problem">${esc(text)}</p>`);
+    if(!problems.length&&checked.length)
+      lines.push(`<p class="mrna-exclusion-clear">No sites found for ${esc(checked.join(', '))} in this CDS.</p>`);
+    if(skipped.length)
+      lines.push(`<p class="mrna-exclusion-skipped">Not checked here: ${esc(skipped.join(' · '))}.</p>`);
+    return `<div class="mrna-exclusions${problems.length?' has-problems':''}" role="status">${lines.join('')}</div>`;
+  }
+
+  // Plain text, escaped by whoever renders it. The nucleotides a run may not
+  // change: the field itself in "the whole CDS" mode, its complement in
+  // "only these regions" mode. A field that cannot be read, or that locks
+  // nothing, gets no note rather than a guess.
+  function failureNote(error,record){
+    if(!record)return '';
+    let ranges;
+    try{ranges=parseRanges(record.preserve);}catch(problem){return '';}
+    if(record.preserve_mode==='regions'){
+      if(!ranges.length)return '';
+      const length=String(record.sequence??'').replace(/\s/g,'').length*(record.kind==='protein'?3:1);
+      ranges=complementRanges(ranges,length);
+    }
+    if(!ranges.length)return '';
+    return `Locked regions may be the cause: CDS bases ${formatRanges(merged(ranges))} are held fixed, including any already optimised versions reused here. Free some of them, or loosen the avoided sites or GC limits, and run again.`;
+  }
+
   function panelHtml(entries,options){
     const canPromote=Boolean(options&&options.canPromote);
     return (entries||[]).map((entry,index)=>entry
@@ -212,5 +243,5 @@
 
   return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,placeOf,
     panelHtml,versionLabel,substituteSequence,substituteAssembly,parseRanges,formatRanges,
-    addRange,removeRange,complementRanges,promoteConfirmation};
+    addRange,removeRange,complementRanges,promoteConfirmation,exclusionHtml,failureNote};
 });
