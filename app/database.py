@@ -9,6 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTIVE_FRAGMENTS="fragments.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM plates WHERE plates.plate_id=fragments.plate_id AND plates.archived_at IS NOT NULL)"
+# The DNA a fragment row physically holds: its construct when it has one, else
+# its sequence. Stated once so the lookups that compare stocks by their DNA
+# cannot drift apart and disagree about which row holds what.
+PHYSICAL_DNA="CASE WHEN construct_sequence!='' THEN construct_sequence ELSE sequence END"
 
 
 def db_path():

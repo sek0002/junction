@@ -23,6 +23,7 @@ class PromotionTests(unittest.TestCase):
     tearDown = reuse_api.ReuseEndpointTests.tearDown
     save_worksheet = reuse_api.ReuseEndpointTests.save_worksheet
     insert_fragment = reuse_api.ReuseEndpointTests.insert_fragment
+    archive_plate = reuse_api.ReuseEndpointTests.archive_plate
     lookup = reuse_api.ReuseEndpointTests.lookup
     reuse = reuse_api.ReuseEndpointTests.reuse
 
@@ -140,6 +141,21 @@ class PromotionTests(unittest.TestCase):
         self.assertTrue(body['created'])
         self.assertNotEqual(body['id'], held)
 
+    def test_a_stock_on_an_archived_plate_neither_places_nor_links(self):
+        # The lookup and the promotion must agree on what is still in the library:
+        # if one sees this row and the other does not, the card names a tube on an
+        # archived plate while promotion quietly writes a second row beside it.
+        held = self.insert_fragment(self.donor['dna'], name='On a dead plate',
+                                    plate_id='P7', well='C02')
+        self.archive_plate('P7')
+        self.assertIsNone(store.get_fragment(held), 'the fixture must really be off the shelf')
+        self.assertIsNone(self.lookup(PLAIN_CDS)['reuse'][0]['promoted'])
+        body = self.promote().json()['fragment']
+        self.assertTrue(body['created'])
+        self.assertNotEqual(body['id'], held)
+        entry = self.lookup(PLAIN_CDS)['reuse'][0]
+        self.assertEqual(entry['promoted']['id'], body['id'])
+
     def test_a_construct_source_is_split_at_the_same_offsets(self):
         self.archive_fragment(1)
         with store.connection() as db:
@@ -150,9 +166,16 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(row['sequence'], self.donor['dna'][11:-12])
 
     def test_an_archived_source_still_promotes(self):
-        self.archive_fragment(1)
+        # A genuinely archived source: its plate is gone, and it holds a construct,
+        # so the split is exercised rather than skipped for want of one.
+        with store.connection() as db:
+            db.execute('UPDATE fragments SET plate_id=?,well=?,sequence=?,construct_sequence=?'
+                       ' WHERE id=1', ('P7', 'C02', ORIGINAL[11:-12], ORIGINAL))
+        self.archive_plate('P7')
+        self.assertIsNone(store.get_fragment(1), 'the fixture must really be off the shelf')
         row = self.row(self.promote().json()['fragment']['id'])
-        self.assertEqual(row['construct_sequence'], '')
+        self.assertEqual(row['construct_sequence'], self.donor['dna'])
+        self.assertEqual(row['sequence'], self.donor['dna'][11:-12])
         self.assertEqual(row['custom_metadata']['optimised']['source_fragment_id'], 1)
 
     def test_promotion_appears_in_the_uploads_history(self):
@@ -160,10 +183,16 @@ class PromotionTests(unittest.TestCase):
         self.assertEqual(self.imports_kinds(), ['mrna'])
 
     def test_promoting_twice_reuses_the_import_row(self):
-        self.promote()
-        self.insert_fragment('ACGT', name='Unrelated')
-        self.promote()
+        # The second promotion only writes a row because the first was archived;
+        # otherwise it would link to it and never reach the uploads history.
+        first = self.promote().json()['fragment']['id']
+        self.archive_fragment(first)
+        second = self.promote().json()['fragment']
+        self.assertTrue(second['created'])
+        self.assertNotEqual(second['id'], first)
+        self.assertEqual(self.count_fragments(), 2)
         self.assertEqual(self.imports_kinds(), ['mrna'])
+        self.assertEqual(self.row(first)['source_id'], self.row(second['id'])['source_id'])
 
     def test_another_users_worksheet_is_not_promotable(self):
         self.assertEqual(self.promote(worksheet_id=self.other_worksheet).status_code, 404)

@@ -737,16 +737,21 @@ def promoted_rows(db, sequences):
     its sequence. Of several rows holding the same DNA, a promoted one (it
     carries `custom_metadata.optimised`) wins, then the lowest id, so the
     answer never depends on SQLite's row order.
+
+    Only rows the Fragments page still shows count: a row that is archived, or
+    whose plate is, holds no tube anyone can fetch. Both the DNA test and that
+    definition are the library's own, so promotion's lookup cannot disagree
+    with this one about which row holds what.
     """
     found, promoted = {}, set()
     sequences = [dna for dna in sequences if dna]
-    physical = "CASE WHEN construct_sequence!='' THEN construct_sequence ELSE sequence END"
+    physical = store.PHYSICAL_DNA
     for position in range(0, len(sequences), 200):
         chunk = sequences[position:position+200]
         marks = ','.join('?'*len(chunk))
         rows = db.execute(
             f'SELECT id,plate_id,well,location,custom_metadata,{physical} AS dna FROM fragments'
-            f' WHERE archived_at IS NULL AND {physical} IN ({marks}) ORDER BY id',
+            f' WHERE {store.ACTIVE_FRAGMENTS} AND {physical} IN ({marks}) ORDER BY id',
             chunk).fetchall()
         for row in rows:
             try:

@@ -89,6 +89,11 @@ class ReuseEndpointTests(unittest.TestCase):
                 f'INSERT INTO fragments({",".join(columns)}) VALUES({",".join("?"*len(columns))})',
                 list(columns.values())).lastrowid
 
+    def archive_plate(self, plate_id):
+        with store.connection() as db:
+            db.execute("INSERT OR REPLACE INTO plates(plate_id,archived_at) VALUES(?,'2026-01-01')",
+                       (plate_id,))
+
     def lookup(self, sequence, **extra):
         return self.reuse(request_for(sequence, **extra))['inputs'][0]
 
@@ -278,6 +283,17 @@ class PromotedRowTests(ReuseEndpointTests):
         entry, dnas, ids = self.versions_in(0)
         self.assertIsNone(entry['promoted'])
         self.assertEqual(sorted(v['promoted'] is None for v in entry['versions']), [False, True])
+
+    def test_a_stock_on_an_archived_plate_names_no_place(self):
+        # Archiving a plate takes its wells off the Fragments page. A card that
+        # still named the well would send someone to a tube that is not there.
+        held = self.insert_fragment(sequence=DONOR_DNA, plate_id='P7', well='C02')
+        self.archive_plate('P7')
+        self.assertIsNone(store.get_fragment(held), 'the fixture must really be off the shelf')
+        self.save_worksheet_with_donor()
+        entry = [e for e in self.lookup(PLAIN_CDS)['reuse'] if e['fragment_id'] == 1][0]
+        self.assertIsNone(entry['promoted'])
+        self.assertTrue(all(v['promoted'] is None for v in entry['versions']))
 
     def test_unplaced_versions_give_an_unplaced_entry(self):
         entry, _, _ = self.versions_in()

@@ -49,7 +49,7 @@ def existing(db, dna):
     """
     rows = db.execute(
         "SELECT * FROM fragments WHERE "+store.ACTIVE_FRAGMENTS+
-        " AND CASE WHEN construct_sequence!='' THEN construct_sequence ELSE sequence END=? ORDER BY id",
+        " AND "+store.PHYSICAL_DNA+"=? ORDER BY id",
         (dna,)).fetchall()
     for row in rows:
         try:
