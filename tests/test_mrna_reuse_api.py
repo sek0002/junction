@@ -285,10 +285,6 @@ class PromotedRowTests(ReuseEndpointTests):
         self.assertTrue(all(v['promoted'] is None for v in entry['versions']))
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 # Whole codons (36 nt, a multiple of 3) carrying the BsaI site GGTCTC in frame.
 CDS_WITH_BSAI = 'ATG' + 'AAA' * 3 + 'GGTCTC' + 'AAA' * 6 + 'TAA'
 
@@ -342,14 +338,34 @@ class ExclusionTests(ReuseEndpointTests):
             answer = self.exclusions(PLAIN_CDS, avoid_manufacture_restriction_sites=True)
         self.assertEqual(answer['problems'], [])
 
+    def test_avoided_motifs_and_seed_sites_are_named_as_not_checked_here(self):
+        answer = self.exclusions(PLAIN_CDS, avoid_sequences=['GAATTC'],
+                                 avoid_micro_rna_seed_sites=True)
+        self.assertIn('Avoided sequences · checked during the run', answer['skipped'])
+        self.assertIn('microRNA seed sites · checked during the run', answer['skipped'])
+
+    def test_nothing_is_skipped_when_those_settings_are_empty(self):
+        answer = self.exclusions(PLAIN_CDS, avoid_sequences=[],
+                                 avoid_micro_rna_seed_sites=False)
+        self.assertEqual(answer['skipped'], [])
+
+    def test_without_biopython_over_http_every_named_enzyme_is_skipped(self):
+        from unittest import mock
+        with mock.patch('app.mrna_restrictions.enzyme_catalog',
+                        side_effect=ModuleNotFoundError(name='Bio')):
+            answer = self.exclusions(PLAIN_CDS, avoid_restriction_sites=['BsaI'])
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(answer['checked'], [])
+        self.assertEqual(answer['skipped'], ['BsaI'])
+
     def test_without_biopython_every_named_enzyme_is_skipped(self):
-        # Called directly: the request model validates enzyme names with the
-        # same function, so over HTTP the request would never get this far.
+        # Called directly, below the HTTP route's own test.
         from unittest import mock
         from app import mrna
         item = mrna.ReuseInput(name='Input 1', sequence=PLAIN_CDS)
         settings = dict(PARAMETERS, avoid_restriction_sites=['BsaI', 'EcoRI'],
-                        avoid_manufacture_restriction_sites=False)
+                        avoid_manufacture_restriction_sites=False,
+                        avoid_sequences=[], avoid_micro_rna_seed_sites=False)
         with mock.patch('app.mrna.canonical_names', side_effect=ModuleNotFoundError('Bio')):
             answer = mrna.exclusion_answer(item, settings)
         self.assertEqual(answer['problems'], [])
@@ -372,3 +388,7 @@ class ExclusionTests(ReuseEndpointTests):
 
     def test_exclusions_require_authentication(self):
         self.assertEqual(TestClient(app).post('/api/mrna/exclusions', json={}).status_code, 401)
+
+
+if __name__ == '__main__':
+    unittest.main()

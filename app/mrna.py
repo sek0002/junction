@@ -797,6 +797,8 @@ def promote_donor(payload: PromoteRequest):
 
 
 MANUFACTURE_NOT_CHECKED = 'Manufacture restriction sites · checked during the run'
+MOTIFS_NOT_CHECKED = 'Avoided sequences · checked during the run'
+SEED_SITES_NOT_CHECKED = 'microRNA seed sites · checked during the run'
 
 
 def exclusion_answer(item, settings):
@@ -833,6 +835,11 @@ def exclusion_answer(item, settings):
             answer['problems'].append(str(error))
     if settings['avoid_manufacture_restriction_sites']:
         answer['skipped'].append(MANUFACTURE_NOT_CHECKED)
+    # The run enforces these too; this process has no scanner for them.
+    if settings['avoid_sequences']:
+        answer['skipped'].append(MOTIFS_NOT_CHECKED)
+    if settings['avoid_micro_rna_seed_sites']:
+        answer['skipped'].append(SEED_SITES_NOT_CHECKED)
     return answer
 
 
