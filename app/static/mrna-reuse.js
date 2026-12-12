@@ -187,6 +187,10 @@
   function lockedRegions(record){
     const ranges=parseRanges(record&&record.preserve);
     if(!record||record.preserve_mode!=='regions')return ranges;
+    // "Only these regions" naming nothing is a run the page refuses, not a run
+    // with the whole CDS locked. Reading it as the latter would make every
+    // native excluded site a problem the moment the mode is chosen.
+    if(!ranges.length)return [];
     const length=String(record.sequence??'').replace(/\s/g,'').length*(record.kind==='protein'?3:1);
     return complementRanges(ranges,length);
   }
@@ -250,12 +254,7 @@
   function failureNote(error,record){
     if(!record)return '';
     let ranges;
-    try{
-      // "Only these regions" naming nothing is a run the page refuses, not a run
-      // with the whole CDS locked, so it gets no note either.
-      if(record.preserve_mode==='regions'&&!parseRanges(record.preserve).length)return '';
-      ranges=lockedRegions(record);
-    }catch(problem){return '';}
+    try{ranges=lockedRegions(record);}catch(problem){return '';}
     if(!ranges.length)return '';
     return `Locked regions may be the cause: CDS bases ${formatRanges(merged(ranges))} are held fixed, including any already optimised versions reused here. Free some of them, or loosen the avoided sites or GC limits, and run again.`;
   }

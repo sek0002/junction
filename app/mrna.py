@@ -683,7 +683,11 @@ class ReuseInput(BaseModel):
     # inclusive, as the page reads its preserve field in either mode. A site the
     # run can still reach is a site the run removes, so only these regions can
     # turn a site that is already there into something to warn about.
-    preserve_regions: list[tuple[int, int]] = Field(default_factory=list, max_length=2000)
+    #
+    # None means the caller did not say, which is not the same as "nothing is
+    # locked": the exclusion check refuses it rather than answer an all-clear it
+    # cannot support. The reuse lookup never reads it, so it stays optional here.
+    preserve_regions: list[tuple[int, int]] | None = Field(None, max_length=2000)
     parameters: Parameters | None = None
     assembly: FragmentAssembly | None = None
 
@@ -692,7 +696,10 @@ class ReuseInput(BaseModel):
     def readable_regions(cls, value):
         # A region that reads backwards or starts before the first base says
         # nothing about what is locked, so it is dropped rather than refused:
-        # the batch beside it must still get its answer.
+        # the batch beside it must still get its answer. Saying nothing at all
+        # is kept as None, for the exclusion check to refuse.
+        if value is None:
+            return None
         return [(start, end) for start, end in value if 1 <= start <= end]
 
     @field_validator('sequence')
@@ -830,7 +837,10 @@ def is_locked(span, locked):
     """Whether every base of this site is held fixed.
 
     A site only partly locked still has bases the run may change, which is
-    enough to take the site out, so it is not reported as a problem.
+    usually enough to take the site out — not always, since the free bases may
+    be Met or Trp codons, or wobbles whose every alternative keeps the motif.
+    The run itself is the authority, so a site it can still reach is left to it
+    rather than reported here.
     """
     start, end = span
     return any(low <= start and end <= high for low, high in locked)
@@ -894,8 +904,15 @@ def exclusion_check(payload: ReuseRequest):
     Sites the run can still reach are named apart, as work it will do rather
     than as something wrong, and everything this process cannot check is still
     named as unchecked.
+
+    An input that does not say what it locks is refused rather than answered.
+    Answering it would mean answering "nothing is locked", and a page old enough
+    not to send the field is also old enough to print that empty answer as "no
+    sites found" beside a CDS whose locked DNA holds one.
     """
     user_id()
+    if any(item.preserve_regions is None for item in payload.inputs):
+        raise HTTPException(422, 'Each input must say which CDS regions it locks.')
     return {'inputs': [exclusion_answer(item, (item.parameters or payload.parameters).model_dump())
                        for item in payload.inputs]}
 

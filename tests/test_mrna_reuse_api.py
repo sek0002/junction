@@ -459,6 +459,26 @@ class ExclusionTests(ReuseEndpointTests):
         self.assertEqual(answer['checked'], [])
         self.assertTrue(answer['skipped'])
 
+    def test_an_input_that_does_not_say_what_it_locks_is_refused(self):
+        # An older page sends no locked set. Answering it would mean answering
+        # "nothing is locked", and that page prints a clean answer as an
+        # all-clear beside a CDS whose locked DNA holds the site.
+        body = self.request_for(CDS_WITH_BSAI, avoid_restriction_sites=['BsaI'])
+        body['inputs'][0].pop('preserve_regions')
+        response = self.client.post('/api/mrna/exclusions', json=body)
+        self.assertEqual(response.status_code, 422, response.text)
+
+    def test_one_input_without_a_locked_set_refuses_the_whole_batch(self):
+        body = self.request_for(CDS_WITH_BSAI, avoid_restriction_sites=['BsaI'])
+        body['inputs'].append(dict(body['inputs'][0]))
+        body['inputs'][1].pop('preserve_regions')
+        self.assertEqual(self.client.post('/api/mrna/exclusions', json=body).status_code, 422)
+
+    def test_the_reuse_lookup_still_answers_without_a_locked_set(self):
+        # Only the exclusion check needs it; the lookup never reads it.
+        self.save_worksheet_with_donor()
+        self.assertTrue(self.lookup(PLAIN_CDS)['reuse'])
+
     def test_exclusions_require_authentication(self):
         self.assertEqual(TestClient(app).post('/api/mrna/exclusions', json={}).status_code, 401)
 

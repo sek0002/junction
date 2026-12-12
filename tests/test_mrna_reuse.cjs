@@ -575,6 +575,13 @@ test('the whole-CDS mode locks the regions the field names', () => {
   assert.deepEqual(lockedRegions(pasted({ preserve: '4-12' })), [[4, 12]]);
   assert.deepEqual(lockedRegions(pasted()), []);
 });
+// "Only these regions" with nothing named is a run payload() refuses outright,
+// so it locks nothing. Reading it as a fully locked CDS would make every native
+// excluded site in the input an amber problem the moment the mode is selected.
+test('regions mode with nothing named locks nothing, not the whole CDS', () => {
+  assert.deepEqual(lockedRegions(pasted({ preserve: '', preserve_mode: 'regions' })), []);
+  assert.deepEqual(lockedRegions(pasted({ preserve: '   ', preserve_mode: 'regions' })), []);
+});
 test('regions mode locks everything the named regions leave out', () => {
   assert.deepEqual(lockedRegions(pasted({ preserve: '4-12', preserve_mode: 'regions' })),
     [[1, 3], [13, 15]]);
