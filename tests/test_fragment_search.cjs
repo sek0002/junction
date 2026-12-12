@@ -39,3 +39,27 @@ test('swap searches intersect sequence matches with compatible alternatives and 
  vm.runInContext('let swapSearchCounter=0;'+appSource.slice(appSource.indexOf('async function renderSwapOptions()'),appSource.indexOf('\nfunction compatibleFragmentAlternatives(')),context);
  await context.renderSwapOptions();assert.match($('swap-options').innerHTML,/Donor 1/);assert.match($('swap-options').innerHTML,/Assembly RC/);assert.match($('swap-options').innerHTML,/DNA · RC/);assert.doesNotMatch($('swap-options').innerHTML,/Donor 2/);
 });
+
+const {familyBadge}=FragmentSearch;
+test('the original says how many optimised versions exist',()=>{
+ assert.match(familyBadge({optimised_versions:2,optimised_from:null}),/2 optimised versions/);
+});
+test('one optimised version reads in the singular',()=>{
+ assert.match(familyBadge({optimised_versions:1,optimised_from:null}),/1 optimised version[^s]/);
+});
+test('the optimised row names its original, species and method',()=>{
+ const html=familyBadge({optimised_versions:0,optimised_from:{id:7,name:'Part A',organism:'homo-sapiens',objective:'cai'}});
+ assert.match(html,/Part A/);assert.match(html,/Human/);assert.match(html,/MaxCAI/);assert.match(html,/optimised-family-flag/);
+});
+test('a lost original is named as no longer in the library',()=>{
+ const html=familyBadge({optimised_versions:0,optimised_from:{id:7,name:null,organism:'homo-sapiens',objective:'cai'}});
+ assert.match(html,/no longer in the library/);
+});
+test('a fragment in no lineage carries no badge',()=>{
+ assert.equal(familyBadge({optimised_versions:0,optimised_from:null}),'');
+ assert.equal(familyBadge({}),'');
+});
+test('the badge escapes hostile names and unknown settings',()=>{
+ const html=familyBadge({optimised_versions:0,optimised_from:{id:7,name:'<script>',organism:'<b>',objective:'"x"'}});
+ assert.doesNotMatch(html,/<script>/);assert.doesNotMatch(html,/<b>/);assert.doesNotMatch(html,/"x"/);
+});

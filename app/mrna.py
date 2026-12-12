@@ -18,9 +18,21 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator, field_validator
 from . import database as store
 from .auth import user_id
-from .mrna_restrictions import canonical_names, supported_names
+from .mrna_restrictions import canonical_names, recognition_hits, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
-from .mrna_history import match, settings_differences, stored_donors, translate
+# merged_regions only; this module's optimiser imports are all function-local.
+from .mrna_matching import merged_regions
+from .mrna_promotion import default_name, promote
+from .mrna_history import (
+    BLOCK_NO_CODONS, match, settings_differences, stored_donors, substitution_block, translate)
+
+# Why a reuse cannot be substituted when it overlaps more than one assembly chip.
+BLOCK_SEVERAL_CHIPS = 'This region spans more than one donor fragment.'
+# Why a protein input is offered no substitution at all. Its coordinates count
+# nucleotides and it has none, so every action that would write DNA or a
+# nucleotide range into it is refused here rather than part way through.
+BLOCK_PROTEIN_INPUT = ('An optimised version is DNA; paste this input as a coding '
+                       'sequence to use one.')
 
 ROOT = Path(__file__).resolve().parents[1]
 router = APIRouter(prefix='/api/mrna', tags=['mRNA'])
@@ -667,8 +679,28 @@ class ReuseInput(BaseModel):
     # this the sequence fails the ACGT check and the kind that matches most
     # easily is the one kind that never matches at all.
     kind: Literal['nucleotide', 'protein'] = 'nucleotide'
+    # The CDS nucleotides this input's own settings hold fixed, 1-based and
+    # inclusive, as the page reads its preserve field in either mode. A site the
+    # run can still reach is a site the run removes, so only these regions can
+    # turn a site that is already there into something to warn about.
+    #
+    # None means the caller did not say, which is not the same as "nothing is
+    # locked": the exclusion check refuses it rather than answer an all-clear it
+    # cannot support. The reuse lookup never reads it, so it stays optional here.
+    preserve_regions: list[tuple[int, int]] | None = Field(None, max_length=2000)
     parameters: Parameters | None = None
     assembly: FragmentAssembly | None = None
+
+    @field_validator('preserve_regions')
+    @classmethod
+    def readable_regions(cls, value):
+        # A region that reads backwards or starts before the first base says
+        # nothing about what is locked, so it is dropped rather than refused:
+        # the batch beside it must still get its answer. Saying nothing at all
+        # is kept as None, for the exclusion check to refuse.
+        if value is None:
+            return None
+        return [(start, end) for start, end in value if 1 <= start <= end]
 
     @field_validator('sequence')
     @classmethod
@@ -685,19 +717,23 @@ class ReuseRequest(BaseModel):
 
 
 def input_protein(item):
-    """The protein this input encodes, and each donor fragment's span in its CDS."""
+    """The protein this input encodes, each donor fragment's span in its CDS, and each one's ends."""
     if item.kind == 'protein':
         if set(item.sequence)-set('ACDEFGHIKLMNPQRSTVWY*'):
             raise ValueError('Protein inputs must use the standard 20 amino acids and optional terminal *.')
-        return item.sequence, []
-    coding, spans = input_coding(item)
-    return translate(coding), spans
+        return item.sequence, [], []
+    coding, spans, ends = input_coding(item)
+    return translate(coding), spans, ends
 
 
 def input_coding(item):
-    """The input's coding sequence, and each donor fragment's span within it."""
+    """The input's coding sequence, each donor fragment's span within it, and each one's ends.
+
+    `ends` is parallel to `spans`: the overhangs and physical length of each
+    fragment's chip. A pasted CDS has no chips, so both lists are empty.
+    """
     if item.assembly is None:
-        return item.sequence, []
+        return item.sequence, [], []
     prepared = prepare_assembly(item.assembly.model_dump())
     coding = prepared['sequence']
     start, end = prepared['cds_start']-1, prepared['cds_end']
@@ -715,27 +751,191 @@ def input_coding(item):
         if prepared['frame'] < 0:
             low, high = len(coding)-high, len(coding)-low
         spans.append((low+1, high))
-    return coding, spans
+    ends = [{'left_overhang': edge['left_overhang'], 'right_overhang': edge['right_overhang'],
+             'length': len(edge['input_sequence'])}
+            for edge in prepared['_result']['fragments']]
+    return coding, spans, ends
 
 
 def promoted_rows(db, sequences):
-    """Library fragments holding a remembered donor's DNA, keyed by that DNA."""
-    found = {}
+    """Library fragments holding a remembered donor's DNA, keyed by that DNA.
+
+    A row's physical DNA is its construct sequence when it has one, otherwise
+    its sequence. Of several rows holding the same DNA, a promoted one (it
+    carries `custom_metadata.optimised`) wins, then the lowest id, so the
+    answer never depends on SQLite's row order.
+
+    Only rows the Fragments page still shows count: a row that is archived, or
+    whose plate is, holds no tube anyone can fetch. Both the DNA test and that
+    definition are the library's own, so promotion's lookup cannot disagree
+    with this one about which row holds what.
+    """
+    found, promoted = {}, set()
     sequences = [dna for dna in sequences if dna]
+    physical = store.PHYSICAL_DNA
     for position in range(0, len(sequences), 200):
         chunk = sequences[position:position+200]
         marks = ','.join('?'*len(chunk))
         rows = db.execute(
-            'SELECT id,plate_id,well,location,sequence,construct_sequence FROM fragments'
-            f' WHERE archived_at IS NULL AND (construct_sequence IN ({marks}) OR sequence IN ({marks}))',
-            chunk+chunk).fetchall()
+            f'SELECT id,plate_id,well,location,custom_metadata,{physical} AS dna FROM fragments'
+            f' WHERE {store.ACTIVE_FRAGMENTS} AND {physical} IN ({marks}) ORDER BY id',
+            chunk).fetchall()
         for row in rows:
-            place = {'id': row['id'], 'plate_id': row['plate_id'], 'well': row['well'],
-                     'location': row['location']}
-            for dna in (row['construct_sequence'], row['sequence']):
-                if dna and dna not in found:
-                    found[dna] = place
+            try:
+                optimised = bool((json.loads(row['custom_metadata'] or '{}') or {}).get('optimised'))
+            except (ValueError, AttributeError):
+                optimised = False
+            dna = row['dna']
+            if dna in found and (dna in promoted or not optimised):
+                continue
+            found[dna] = {'id': row['id'], 'plate_id': row['plate_id'], 'well': row['well'],
+                          'location': row['location']}
+            if optimised:
+                promoted.add(dna)
     return found
+
+
+class PromoteRequest(BaseModel):
+    # Identifies a donor; it never supplies one. The DNA and its provenance come
+    # from the user's own stored worksheets.
+    worksheet_id: str = Field(min_length=1, max_length=100)
+    dna: str = Field(min_length=1, max_length=200000)
+    fragment_id: int | None = None
+    name: str = Field('', max_length=1000)
+
+    @field_validator('dna')
+    @classmethod
+    def tidy(cls, value):
+        return ''.join(value.split()).upper()
+
+
+@router.post('/promote')
+def promote_donor(payload: PromoteRequest):
+    """Add one of this user's own optimised donors to the shared fragment library."""
+    owner = user_id()
+    with store.connection() as db:
+        # Take the write lock first so two promotions of one DNA cannot both insert.
+        db.execute('BEGIN IMMEDIATE')
+        donor = next((item for item in stored_donors(db, owner)
+                      if item['source']['worksheet_id'] == payload.worksheet_id
+                      and item['dna'] == payload.dna
+                      and item['fragment_id'] == payload.fragment_id), None)
+        if donor is None:
+            raise HTTPException(404, 'No optimised version like this is saved in your worksheets.')
+        result = promote(db, donor, payload.name.strip() or default_name(donor))
+        row = db.execute('SELECT plate_id,well,location FROM fragments WHERE id=?', (result['id'],)).fetchone()
+    return {'fragment': {'id': result['id'], 'name': result['name'], 'created': result['created'],
+                         'plate_id': row['plate_id'], 'well': row['well'], 'location': row['location']}}
+
+
+MANUFACTURE_NOT_CHECKED = 'Manufacture restriction sites · checked during the run'
+MOTIFS_NOT_CHECKED = 'Avoided sequences · checked during the run'
+SEED_SITES_NOT_CHECKED = 'microRNA seed sites · checked during the run'
+
+
+def is_locked(span, locked):
+    """Whether every base of this site is held fixed.
+
+    A site only partly locked still has bases the run may change, which is
+    usually enough to take the site out — not always, since the free bases may
+    be Met or Trp codons, or wobbles whose every alternative keeps the motif.
+    The run itself is the authority, so a site it can still reach is left to it
+    rather than reported here.
+    """
+    start, end = span
+    return any(low <= start and end <= high for low, high in locked)
+
+
+def exclusion_answer(item, settings):
+    """What the web process can say about the CDS this input would submit.
+
+    Only a site the run cannot reach is a problem: a site inside this input's
+    locked regions stays after the run, while one outside them is the run's to
+    remove and saying otherwise would be a warning about nothing.
+
+    The manufacture-site list lives in the optimiser's own runtime, so that
+    check is reported as skipped rather than as clean; so is every enzyme when
+    Biopython is missing. Nothing here may import mrnarchitect.
+    """
+    answer = {'name': item.name, 'problems': [], 'removable': [], 'checked': [], 'skipped': []}
+    if item.kind == 'protein':
+        answer['skipped'].append('Protein input · no DNA to check until it is optimised')
+        return answer
+    try:
+        coding, _, _ = input_coding(item)
+        translate(coding)  # the same readability test the reuse lookup applies
+    except (InvalidAssembly, ValueError) as error:
+        answer['problems'].append(str(error))
+        return answer
+    try:
+        names = canonical_names(settings['avoid_restriction_sites'])
+    except ModuleNotFoundError:
+        answer['skipped'].extend(settings['avoid_restriction_sites'])
+        names = []
+    except ValueError as error:
+        answer['problems'].append(str(error))
+        names = []
+    # The run's own reading of a preserved set, so 1-60 and 61-90 lock the same
+    # nucleotides as 1-90 here too and a site across that join is held by both.
+    locked = merged_regions(item.preserve_regions)
+    for name in names:
+        answer['checked'].append(name)
+        for start, end in recognition_hits(coding, name):
+            if is_locked((start, end), locked):
+                answer['problems'].append(
+                    f'Excluded {name} recognition site at CDS bases {start}–{end} is inside a '
+                    f'locked region, so the run cannot remove it.')
+            else:
+                answer['removable'].append(f'{name} at CDS bases {start}–{end}')
+    if settings['avoid_manufacture_restriction_sites']:
+        answer['skipped'].append(MANUFACTURE_NOT_CHECKED)
+    # The run enforces these too; this process has no scanner for them.
+    if settings['avoid_sequences']:
+        answer['skipped'].append(MOTIFS_NOT_CHECKED)
+    if settings['avoid_micro_rna_seed_sites']:
+        answer['skipped'].append(SEED_SITES_NOT_CHECKED)
+    return answer
+
+
+@router.post('/exclusions')
+def exclusion_check(payload: ReuseRequest):
+    """Which of the batch's exclusions this CDS breaks in DNA the run may not change.
+
+    Sites the run can still reach are named apart, as work it will do rather
+    than as something wrong, and everything this process cannot check is still
+    named as unchecked.
+
+    An input that does not say what it locks is refused rather than answered.
+    Answering it would mean answering "nothing is locked", and a page old enough
+    not to send the field is also old enough to print that empty answer as "no
+    sites found" beside a CDS whose locked DNA holds one.
+    """
+    user_id()
+    if any(item.preserve_regions is None for item in payload.inputs):
+        raise HTTPException(422, 'Each input must say which CDS regions it locks.')
+    return {'inputs': [exclusion_answer(item, (item.parameters or payload.parameters).model_dump())
+                       for item in payload.inputs]}
+
+
+def substitution_for(item, donor, hit, indexes, spans, ends):
+    """Whether this donor can replace its region in the input: (substitute, why not).
+
+    A protein input has no spans for the same reason it has no DNA, so it is
+    refused by kind before the empty-spans case reads as a pasted CDS.
+    """
+    if item.kind == 'protein':
+        return None, BLOCK_PROTEIN_INPUT
+    if not spans:
+        return {'kind': 'sequence', 'fragment_index': None}, None
+    if len(indexes) > 1:
+        return None, BLOCK_SEVERAL_CHIPS
+    if not indexes:
+        return None, BLOCK_NO_CODONS
+    index = indexes[0]
+    blocked = substitution_block(donor, hit, dict(ends[index], span=spans[index]))
+    if blocked:
+        return None, blocked
+    return {'kind': 'assembly', 'fragment_index': index}, None
 
 
 @router.post('/reuse')
@@ -749,17 +949,23 @@ def reuse_lookup(payload: ReuseRequest):
     answers = []
     for item in payload.inputs:
         try:
-            protein, spans = input_protein(item)
+            protein, spans, ends = input_protein(item)
         except (InvalidAssembly, ValueError) as error:
             answers.append({'name': item.name, 'reason': str(error), 'reuse': []})
             continue
         settings = (item.parameters or payload.parameters).model_dump()
-        entries = []
+        # One entry per card the user would see; its versions are the candidates
+        # that render identically. Insertion order keeps match()'s ordering.
+        entries = {}
         for hit in match(protein, donors):
             donor = hit['donor']
             stored = donor.get('parameters') or {}
             differences = settings_differences(stored, settings)
-            entries.append({
+            source = donor.get('source') or {}
+            indexes = [index for index, span in enumerate(spans)
+                       if span and span[0] <= hit['cds_end'] and hit['cds_start'] <= span[1]]
+            substitute, blocked = substitution_for(item, donor, hit, indexes, spans, ends)
+            entry = {
                 'fragment_id': donor.get('fragment_id'),
                 'fragment_name': donor.get('fragment_name', ''),
                 'cds_start': hit['cds_start'], 'cds_end': hit['cds_end'],
@@ -768,8 +974,27 @@ def reuse_lookup(payload: ReuseRequest):
                 'objective': stored.get('objective', defaults['objective']),
                 'state': 'differs' if differences else 'equivalent',
                 'differences': differences, 'source': donor.get('source'),
-                'promoted': promoted.get(donor['dna']),
-                'fragment_indexes': [index for index, span in enumerate(spans)
-                                     if span and span[0] <= hit['cds_end'] and hit['cds_start'] <= span[1]]})
-        answers.append({'name': item.name, 'reason': None, 'reuse': entries})
+                'worksheet_id': source.get('worksheet_id'),
+                'substitute': substitute, 'substitute_blocked': blocked,
+                'fragment_indexes': indexes, 'versions': []}
+            key = (entry['fragment_id'], entry['fragment_name'], entry['cds_start'],
+                   entry['cds_end'], entry['organism'], entry['objective'], entry['state'],
+                   tuple(differences), entry['worksheet_id'],
+                   json.dumps(substitute, sort_keys=True), blocked)
+            entries.setdefault(key, entry)['versions'].append({
+                'dna': donor['dna'], 'cds_slice': donor['cds_slice'],
+                'changed_nt': donor.get('changed_nt', 0),
+                'input_name': donor.get('input_name', ''),
+                'candidate_name': donor.get('candidate_name', ''),
+                'promoted': promoted.get(donor['dna'])})
+        for entry in entries.values():
+            entry['versions'].sort(key=lambda version: (
+                version['input_name'], version['candidate_name'], version['changed_nt'],
+                version['dna']))
+            # A stock is named for the card only when every version agrees on
+            # it; otherwise the card would assert a tube that does not hold the
+            # DNA the user may pick. Each version still carries its own.
+            stocks = [version['promoted'] for version in entry['versions']]
+            entry['promoted'] = stocks[0] if all(stock == stocks[0] for stock in stocks) else None
+        answers.append({'name': item.name, 'reason': None, 'reuse': list(entries.values())})
     return {'inputs': answers}

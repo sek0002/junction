@@ -9,8 +9,8 @@ from uuid import uuid4
 from app import database as store
 from app.mrna_fragments import prepare_assembly, project_fragments
 from app.mrna_history import (
-    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, match,
-    settings_differences, stored_donors, translate)
+    CODON_TABLE, INDEX_VERSION, MINIMUM_REUSE_CODONS, build_index, interior_codons,
+    match, settings_differences, stored_donors, substitution_block, translate)
 
 # Twenty-four varied codons, so a donor's protein is long enough to reuse and
 # distinctive enough that the fixtures below control where it repeats.
@@ -20,6 +20,28 @@ UNIT = ''.join(['GCT', 'TGC', 'GAT', 'GAA', 'TTT', 'GGA', 'CAT', 'ATT',
 OPENING = 'ATG' + UNIT                      # 25 codons, the first donor's share
 PLAIN_CDS = OPENING + UNIT + 'ATTTAA'       # distinct halves
 TANDEM_CDS = OPENING + OPENING + 'ATTTAA'   # the first donor's slice, twice
+
+
+def _synonymous(cds):
+    """The same protein with third positions swapped in interior codons only.
+
+    The first and last codons of each donor's share, and the codons the
+    fixture's overhang cuts through (25 and 26), are left alone so the
+    overhangs and detected frame stay those of PLAIN_CDS.
+    """
+    codons = [cds[i:i+3] for i in range(0, len(cds), 3)]
+    keep = {0, 24, 25, 26, len(codons)-2, len(codons)-1}
+    for index, codon in enumerate(codons):
+        if index in keep:
+            continue
+        for base in 'ACGT':
+            if base != codon[2] and CODON_TABLE[codon[:2]+base] == CODON_TABLE[codon]:
+                codons[index] = codon[:2]+base
+                break
+    return ''.join(codons)
+
+
+SYNONYMOUS_CDS = _synonymous(PLAIN_CDS)     # same protein, different DNA
 PARAMETERS = {'organism': 'homo-sapiens', 'objective': 'cai',
               'gc_global_min': .4, 'gc_global_max': .7,
               'avoid_restriction_sites': [], 'avoid_sequences': [],
@@ -106,6 +128,10 @@ class ExtractionTests(unittest.TestCase):
 
 
 class TranslationTests(unittest.TestCase):
+    def test_the_synonymous_fixture_keeps_the_protein_and_changes_the_dna(self):
+        self.assertEqual(translate(SYNONYMOUS_CDS), translate(PLAIN_CDS))
+        self.assertNotEqual(SYNONYMOUS_CDS, PLAIN_CDS)
+
     def test_translates_whole_codons_with_stop(self):
         self.assertEqual(translate('ATGGCTTAA'), 'MA*')
 
@@ -122,7 +148,7 @@ class TranslationTests(unittest.TestCase):
 
     def test_constants_match_the_specification(self):
         self.assertEqual(MINIMUM_REUSE_CODONS, 20)
-        self.assertEqual(INDEX_VERSION, 1)
+        self.assertEqual(INDEX_VERSION, 2)
 
 
 if __name__ == '__main__':
@@ -237,6 +263,13 @@ class StoredDonorTests(unittest.TestCase):
         self.write(identifier, 'payload', 'not json at all')
         self.assertEqual(len(self.donors()), first)
 
+    def test_part_one_indexes_are_rebuilt(self):
+        identifier = self.save(json.dumps(worksheet_payload(rows=[optimised_row()])))
+        self.write(identifier, 'donor_index',
+                   json.dumps({'version': 1, 'donors': [{'protein': 'M' * 25}]}))
+        self.assertTrue(all('cds_slice' in d for d in self.donors()))
+        self.assertTrue(self.donors())
+
     def test_stale_version_is_rebuilt(self):
         identifier = self.save()
         self.write(identifier, 'donor_index', json.dumps({'version': 0, 'donors': []}))
@@ -306,22 +339,30 @@ def distinct_cds(codons=46):
     return 'ATG' + ''.join(pool[:codons]) + 'TAA'
 
 
+def reverse_frame_row():
+    """An optimised row whose CDS sits on the minus strand of the assembled molecule.
+
+    Returns the row with the prepared assembly it came from.
+    """
+    forward = assembly(distinct_cds())
+    flipped = dict(forward, fragments=[
+        dict(fragment, sequence=reverse_complement(fragment['sequence']))
+        for fragment in reversed(forward['fragments'])])
+    prepared = prepare_assembly(flipped)
+    coding = prepared['sequence']
+    row = {'strategy': 'design', 'name': 'Reverse design',
+           'input_name': 'Construct', 'cds': coding, 'protein': translate(coding),
+           'parameters': dict(PARAMETERS), 'assembly': prepared['assembly'],
+           'fragment_output': project_fragments(prepared['assembly'], coding)}
+    return row, prepared
+
+
 class ReverseFrameTests(unittest.TestCase):
     """A worksheet whose CDS sits on the minus strand of the assembled molecule."""
 
     def setUp(self):
-        cds = distinct_cds()
-        forward = assembly(cds)
-        flipped = dict(forward, fragments=[
-            dict(fragment, sequence=reverse_complement(fragment['sequence']))
-            for fragment in reversed(forward['fragments'])])
-        self.prepared = prepare_assembly(flipped)
-        coding = self.prepared['sequence']
-        self.protein = translate(coding)
-        self.row = {'strategy': 'design', 'name': 'Reverse design',
-                    'input_name': 'Construct', 'cds': coding, 'protein': self.protein,
-                    'parameters': dict(PARAMETERS), 'assembly': self.prepared['assembly'],
-                    'fragment_output': project_fragments(self.prepared['assembly'], coding)}
+        self.row, self.prepared = reverse_frame_row()
+        self.protein = self.row['protein']
 
     def test_the_fixture_really_is_reversed(self):
         self.assertLess(self.prepared['frame'], 0)
@@ -341,3 +382,80 @@ class ReverseFrameTests(unittest.TestCase):
         self.assertLessEqual(places['Part A'][1], places['Part B'][0])
         covered = sum(end - start for start, end in places.values())
         self.assertGreater(covered, len(self.protein) * 0.9)
+
+
+class SliceTests(unittest.TestCase):
+    def test_slice_translates_to_the_stored_protein(self):
+        donors = build_index(worksheet_payload(rows=[optimised_row()]))['donors']
+        self.assertTrue(donors)
+        for donor in donors:
+            self.assertEqual(translate(donor['cds_slice']), donor['protein'])
+
+    def test_slice_is_the_cds_orientation_of_the_donor_dna(self):
+        for donor in build_index(worksheet_payload(rows=[optimised_row()]))['donors']:
+            physical = donor['dna']
+            self.assertTrue(donor['cds_slice'] in physical
+                            or reverse_complement(donor['cds_slice']) in physical)
+
+    def test_reverse_frame_donors_store_a_cds_sense_slice(self):
+        row, _ = reverse_frame_row()
+        donors = build_index(worksheet_payload(rows=[row]))['donors']
+        self.assertTrue(donors)
+        for donor in donors:
+            self.assertEqual(translate(donor['cds_slice']), donor['protein'])
+            self.assertIn(reverse_complement(donor['cds_slice']), donor['dna'])
+
+    def test_index_version_is_two(self):
+        self.assertEqual(INDEX_VERSION, 2)
+        self.assertEqual(build_index({'workspace': {}})['version'], 2)
+
+
+def chip_for(donor, hit):
+    """The chip a donor was taken from."""
+    return {'span': (hit['cds_start'], hit['cds_end']),
+            'left_overhang': donor['left_overhang'],
+            'right_overhang': donor['right_overhang'],
+            'length': len(donor['dna'])}
+
+
+class FitTests(unittest.TestCase):
+    def fixture(self):
+        donor = build_index(worksheet_payload(rows=[optimised_row()]))['donors'][0]
+        hit = match(translate(PLAIN_CDS), [donor])[0]
+        return donor, hit
+
+    def test_interior_codons_trims_to_whole_codons(self):
+        self.assertEqual(interior_codons((2, 10)), (4, 9))
+        self.assertEqual(interior_codons((1, 9)), (1, 9))
+        self.assertIsNone(interior_codons((2, 3)))
+        self.assertIsNone(interior_codons(None))
+
+    def test_a_matching_donor_fits_its_own_chip(self):
+        donor, hit = self.fixture()
+        self.assertIsNone(substitution_block(donor, hit, chip_for(donor, hit)))
+
+    def test_different_overhangs_are_named(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'left_overhang': 'AAAA'}
+        self.assertIn('fusion overhangs', substitution_block(donor, hit, chip))
+
+    def test_a_different_length_is_named(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'length': 1}
+        self.assertIn('different length', substitution_block(donor, hit, chip))
+
+    def test_overhangs_are_named_before_length(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'right_overhang': 'AAAA', 'length': 1}
+        self.assertIn('fusion overhangs', substitution_block(donor, hit, chip))
+
+    def test_a_partial_span_is_named(self):
+        donor, hit = self.fixture()
+        chip = chip_for(donor, hit) | {'span': (1, len(PLAIN_CDS))}
+        self.assertIn('different span', substitution_block(donor, hit, chip))
+
+    def test_a_chip_with_no_whole_codons_is_named(self):
+        donor, hit = self.fixture()
+        for span in (None, (2, 3)):
+            chip = chip_for(donor, hit) | {'span': span}
+            self.assertIn('no whole codons', substitution_block(donor, hit, chip))

@@ -28,6 +28,7 @@ from .worksheets import router as worksheet_router
 from .design import router as design_router
 from .custom_uploads import router as custom_upload_router
 from .mrna import router as mrna_router
+from .mrna_promotion import family
 from .imports import import_plate, parse_plate, dna
 from .sequence_engine import assemble, digest_fragment, find_backbone_slots, restriction_sites, active_enzymes, fragment_orientations
 from .exports import genbank_bytes, parse_sequence_file, make_workbook, calculate_volumes, reaction_summary, resuspension_plan, build_list_workbook
@@ -244,7 +245,9 @@ def library_metrics(enzyme:Literal['BsaI','BsmBI','BsmBI + BsaI']='BsaI'):
 @app.get('/api/fragments')
 def fragments(q: str=Query('',max_length=5000), enzyme:Literal['BsaI','BsmBI','BsmBI + BsaI']='BsaI', plate:str='', left:str='', right:str='', limit:int=Query(200,ge=1,le=1000)):
     result=[]
-    for fragment in store.fragments():
+    library=store.fragments()
+    families=family(library)
+    for fragment in library:
         if plate and fragment['plate_id']!=plate:
             continue
         variants=fragment_orientations(fragment['sequence'],enzyme)
@@ -252,7 +255,7 @@ def fragments(q: str=Query('',max_length=5000), enzyme:Literal['BsaI','BsmBI','B
         if parsed is None:continue
         match=match_fragment(fragment,q,variants)
         if match is None:continue
-        result.append({k:v for k,v in fragment.items() if k not in ('sequence','construct_sequence')} | {'digest':parsed,'forward_digest':variants[0],'reverse_complement':parsed['reverse_complement'],'orientation':parsed['orientation'],'sites':restriction_sites(fragment['sequence'])} | match)
+        result.append({k:v for k,v in fragment.items() if k not in ('sequence','construct_sequence')} | {'digest':parsed,'forward_digest':variants[0],'reverse_complement':parsed['reverse_complement'],'orientation':parsed['orientation'],'sites':restriction_sites(fragment['sequence'])} | match | families.get(fragment['id'],{'optimised_versions':0,'optimised_from':None}))
     result.sort(key=lambda x:(-x['search_score'],x['name']))
     return result[:limit]
 
