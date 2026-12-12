@@ -20,6 +20,8 @@ from . import database as store
 from .auth import user_id
 from .mrna_restrictions import canonical_names, recognition_hits, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
+# merged_regions only; this module's optimiser imports are all function-local.
+from .mrna_matching import merged_regions
 from .mrna_promotion import default_name, promote
 from .mrna_history import (
     BLOCK_NO_CODONS, match, settings_differences, stored_donors, substitution_block, translate)
@@ -824,21 +826,6 @@ MOTIFS_NOT_CHECKED = 'Avoided sequences · checked during the run'
 SEED_SITES_NOT_CHECKED = 'microRNA seed sites · checked during the run'
 
 
-def merged_regions(regions):
-    """Sorted, non-overlapping 1-based inclusive ranges, touching ones joined.
-
-    Mirrors the page's own `merged`: 1-60 and 61-90 lock the same nucleotides
-    as 1-90, and a site lying across that join is held by both together.
-    """
-    joined = []
-    for start, end in sorted(regions):
-        if joined and start <= joined[-1][1]+1:
-            joined[-1][1] = max(joined[-1][1], end)
-        else:
-            joined.append([start, end])
-    return [(start, end) for start, end in joined]
-
-
 def is_locked(span, locked):
     """Whether every base of this site is held fixed.
 
@@ -878,6 +865,8 @@ def exclusion_answer(item, settings):
     except ValueError as error:
         answer['problems'].append(str(error))
         names = []
+    # The run's own reading of a preserved set, so 1-60 and 61-90 lock the same
+    # nucleotides as 1-90 here too and a site across that join is held by both.
     locked = merged_regions(item.preserve_regions)
     for name in names:
         answer['checked'].append(name)
