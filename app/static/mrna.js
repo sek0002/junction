@@ -272,12 +272,17 @@
    const reuseText=r=>r.kind==='protein'?String(r.sequence).replace(/\s/g,'').toUpperCase():normalize(r.sequence);
    const current=++reuseToken,common=parameters(),chosen=records.filter(r=>reuseText(r).length>=(r.kind==='protein'?20:60));
    if(!chosen.length){reuseByRecord={};reuseEntries={};exclusionNotes={};paintReuse();return;}
-   const body=list=>JSON.stringify({parameters:common,inputs:list.map(r=>({name:r.name,sequence:reuseText(r),kind:r.kind,parameters:recordParameters(r,common),...(r.assembly?{assembly:r.assembly}:{})}))});
+   // A field the user is still typing cannot say what is locked; the check is
+   // advice, so it goes without rather than guessing at a half-typed range.
+   const lockedOf=r=>{try{return reuseApi().lockedRegions(r);}catch(error){return [];}};
+   const body=list=>JSON.stringify({parameters:common,inputs:list.map(r=>({name:r.name,sequence:reuseText(r),kind:r.kind,preserve_regions:lockedOf(r),parameters:recordParameters(r,common),...(r.assembly?{assembly:r.assembly}:{})}))});
    const send=list=>({method:'POST',headers:{'Content-Type':'application/json'},body:body(list)});
    // A locked region is DNA the optimiser may not change, so only those inputs
-   // can already hold a site it could not remove. The check is asked for
-   // alongside the reuse lookup and, like it, says nothing if it fails.
-   const locked=chosen.filter(r=>String(r.preserve||'').trim());
+   // can already hold a site it could not remove; the server is told which
+   // nucleotides those are, so a site the run will remove is not a warning. The
+   // check is asked for alongside the reuse lookup and, like it, says nothing if
+   // it fails.
+   const locked=chosen.filter(r=>lockedOf(r).length);
    const [lookup,checks]=await Promise.allSettled([request('/api/mrna/reuse',send(chosen)),locked.length?request('/api/mrna/exclusions',send(locked)):Promise.resolve({inputs:[]})]);
    if(current!==reuseToken)return;
    const notes={};
@@ -481,15 +486,13 @@
   win.addEventListener('scroll',event=>{if(reusePanelOpen()&&!reusePanel.contains(event.target))closeReusePanel();},{capture:true,passive:true});
   win.addEventListener('resize',()=>closeReusePanel(),{passive:true});
   function payload(mode){validateEnzymeInput();if(records.some(r=>r.cds_pending))throw Error('Apply the edited CDS frame / bounds before running the batch.');const common=parameters(),matching=mode==='design'&&value('match-fragments');return {name:parameterPresets.find(p=>p.id===presetSelection)?.name||'mRNA design batch',mode,match_fragments:matching,match_record_names:matching?records.filter(r=>r.assembly&&r.match_selected!==false).map(r=>r.name):null,include_individual_optimisations:matching&&value('match-individual'),parameters:common,candidates:n('candidates'),five_prime_utr:value('utr5'),three_prime_utr:value('utr3'),poly_a:n('poly-a'),fold_scope:value('fold-scope'),temperature:n('temperature'),seed:n('seed'),predict_translation:value('translation'),records:records.map(r=>{
-   // One reading of the field for the whole page. In "only these regions" the
-   // numbers name what may change, so what is preserved is everything else.
-   const ranges=reuseApi().parseRanges(r.preserve);
-   const length=normalize(r.sequence).length*(r.kind==='protein'?3:1);
    // "Only these regions" with nothing named asks for a run that changes no
    // codon at all, so it is refused here rather than returned as an unchanged
    // design the user has to notice for themselves.
-   if(r.preserve_mode==='regions'&&!ranges.length)throw Error('Name at least one region to optimise in “'+r.name+'”, or set Optimise back to the whole CDS.');
-   return {name:r.name,sequence:r.sequence,kind:r.kind,group:r.group,preserve_regions:r.preserve_mode==='regions'?reuseApi().complementRanges(ranges,length):ranges,assembly:r.assembly||null,five_prime_utr:r.custom_utrs?r.utr5:null,three_prime_utr:r.custom_utrs?r.utr3:null,parameters:recordParameters(r,common)};})};}
+   if(r.preserve_mode==='regions'&&!reuseApi().parseRanges(r.preserve).length)throw Error('Name at least one region to optimise in “'+r.name+'”, or set Optimise back to the whole CDS.');
+   // One reading of the field for the whole page: in "only these regions" the
+   // numbers name what may change, so what is preserved is everything else.
+   return {name:r.name,sequence:r.sequence,kind:r.kind,group:r.group,preserve_regions:reuseApi().lockedRegions(r),assembly:r.assembly||null,five_prime_utr:r.custom_utrs?r.utr5:null,three_prime_utr:r.custom_utrs?r.utr3:null,parameters:recordParameters(r,common)};})};}
   function switchTab(next){tab=['batch','compare','structure','export'].includes(next)?next:'batch';for(const t of ['batch','compare','structure','export']){$(t+'-panel').hidden=t!==tab;$(t+'-tab').classList.toggle('active',t===tab);$(t+'-tab').setAttribute('aria-selected',String(t===tab));}if(tab==='structure'){drawStructure();structureComparer.refreshGC();}if(tab==='export')sequenceExporter.render();save();}
   doc.querySelectorAll('[data-mrna-tab]').forEach((button,index,list)=>{button.onclick=()=>switchTab(button.dataset.mrnaTab);button.onkeydown=e=>{if(e.key==='ArrowRight'||e.key==='ArrowLeft'){e.preventDefault();const target=list[(index+(e.key==='ArrowRight'?1:list.length-1))%list.length];target.focus();target.click();}};});
   function syncMatchControls(){const matching=value('match-fragments'),count=records.filter(r=>r.assembly&&r.match_selected!==false&&!r.cds_pending).length;$('match-fragments').disabled=busy;$('match-individual').disabled=busy||!matching;for(const check of host.querySelectorAll('[data-match-assembly]'))check.disabled=busy||!matching;$('match-selection-note').textContent=matching?`${count} assemblies selected for matching. Unselected inputs keep their input scores${value('match-individual')?' and receive individual optimisations.':'.'}`:'Matching uses selected imported assemblies; individual optimisation applies to the whole batch.';$('run').textContent=matching?(value('match-individual')?'Design matched + individual':'Design matched fragments'):'Design multiplex set';$('run').disabled=busy||!cap?.ready||matching&&count<2;}

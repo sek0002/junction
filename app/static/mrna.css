@@ -304,6 +304,6 @@
 .mrna-exclusions p{margin:2px 0}
 .mrna-exclusions.has-problems{box-shadow:inset 3px 0 0 var(--amber)}
 .mrna-exclusion-problem{color:var(--amber);font-weight:600}
-.mrna-exclusion-skipped{color:var(--muted)}
+.mrna-exclusion-removable,.mrna-exclusion-skipped{color:var(--muted)}
 .mrna-error-note{display:block;margin-top:2px;color:var(--muted)}
 :root[data-theme="dark"] .mrna-exclusions{background:rgba(255,255,255,.06)}

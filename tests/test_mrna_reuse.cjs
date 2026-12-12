@@ -552,3 +552,50 @@ test('lock-all is disabled when no entry of the record can be substituted', () =
 test('lock-all is enabled when a region really can be reused', () => {
   assert.equal(lockAllButton(pasted(), [entry]).disabled, false);
 });
+
+/* The locked set the exclusion check is asked about, read from the record's own
+   two fields exactly as the batch payload reads them. */
+const { lockedRegions } = require('../app/static/mrna-reuse.js');
+
+test('the whole-CDS mode locks the regions the field names', () => {
+  assert.deepEqual(lockedRegions(pasted({ preserve: '4-12' })), [[4, 12]]);
+  assert.deepEqual(lockedRegions(pasted()), []);
+});
+test('regions mode locks everything the named regions leave out', () => {
+  assert.deepEqual(lockedRegions(pasted({ preserve: '4-12', preserve_mode: 'regions' })),
+    [[1, 3], [13, 15]]);
+});
+test('a protein record measures its locked set in nucleotides', () => {
+  assert.deepEqual(lockedRegions(protein({ preserve: '4-300', preserve_mode: 'regions' })),
+    [[1, 3]]);
+});
+test('an unreadable field is an error rather than a silent empty set', () => {
+  assert.throws(() => lockedRegions(pasted({ preserve: 'the first bit' })), /1-60/);
+});
+
+test('the exclusion note separates a locked site from one the run will remove', () => {
+  const html = exclusionHtml({ name: 'Input 1', checked: ['BsaI'], skipped: [],
+    problems: ['Excluded BsaI recognition site at CDS bases 13–18 is inside a locked region.'],
+    removable: ['EcoRI at CDS bases 40–45'] });
+  assert.match(html, /inside a locked region/);
+  assert.match(html, /EcoRI at CDS bases 40–45/);
+  assert.match(html, /mrna-exclusions has-problems/);
+});
+test('sites the run will remove are not reported as problems', () => {
+  const html = exclusionHtml({ name: 'Input 1', problems: [], checked: ['BsaI'], skipped: [],
+    removable: ['BsaI at CDS bases 13–18'] });
+  assert.doesNotMatch(html, /has-problems/);
+  assert.match(html, /BsaI at CDS bases 13–18/);
+  // Saying "no sites found" beside a site it just named would be a lie.
+  assert.doesNotMatch(html, /No sites found/);
+});
+test('a clean answer still says no site was found in the locked DNA', () => {
+  const html = exclusionHtml({ name: 'Input 1', problems: [], checked: ['BsaI'], skipped: [],
+    removable: [] });
+  assert.match(html, /No sites found/);
+  assert.match(html, /BsaI/);
+});
+test('the exclusion note escapes the sites it was handed', () => {
+  assert.doesNotMatch(exclusionHtml({ problems: [], checked: [], skipped: [],
+    removable: ['<img src=x onerror=1>'] }), /<img/);
+});

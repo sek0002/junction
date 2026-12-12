@@ -41,6 +41,16 @@ def recognition_pattern(name):
                                for strand in strands))
 
 
+def recognition_hits(cds, name):
+    """Every recognition site of this enzyme in the CDS, as 1-based inclusive spans.
+
+    check_cds_exclusions stops at the first site because a run is either clean
+    or not; a caller that has to say which sites a run can still reach needs
+    them all.
+    """
+    return [(hit.start()+1, hit.end()) for hit in recognition_pattern(name).finditer(cds)]
+
+
 def check_cds_exclusions(cds, parameters):
     names = list(parameters['avoid_restriction_sites'])
     if parameters['avoid_manufacture_restriction_sites']:

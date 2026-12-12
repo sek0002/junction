@@ -317,9 +317,13 @@ class PromotedRowTests(ReuseEndpointTests):
 CDS_WITH_BSAI = 'ATG' + 'AAA' * 3 + 'GGTCTC' + 'AAA' * 6 + 'TAA'
 
 
+# The site sits at CDS bases 13-18; locking it is what makes it a problem.
+BSAI_SITE = (13, 18)
+
+
 class ExclusionTests(ReuseEndpointTests):
-    def request_for(self, sequence, **parameters):
-        body = request_for(sequence)
+    def request_for(self, sequence, preserve_regions=(BSAI_SITE,), **parameters):
+        body = request_for(sequence, preserve_regions=[list(r) for r in preserve_regions])
         body['parameters'].update(parameters)
         return body
 
@@ -331,18 +335,59 @@ class ExclusionTests(ReuseEndpointTests):
 
     def test_the_fixture_is_whole_codons_with_a_bsai_site(self):
         self.assertEqual(len(CDS_WITH_BSAI) % 3, 0)
-        self.assertIn('GGTCTC', CDS_WITH_BSAI)
+        start, end = BSAI_SITE
+        self.assertEqual(CDS_WITH_BSAI[start-1:end], 'GGTCTC')
 
-    def test_a_site_in_the_submitted_cds_is_reported(self):
+    def test_a_site_inside_a_locked_region_is_reported(self):
         answer = self.exclusions(CDS_WITH_BSAI, avoid_restriction_sites=['BsaI'])
         self.assertTrue(answer['problems'])
         self.assertIn('BsaI', answer['problems'][0])
         self.assertIn('BsaI', answer['checked'])
+        self.assertEqual(answer['removable'], [])
+
+    def test_a_site_outside_every_locked_region_is_not_a_problem(self):
+        # The run removes this one, so warning about it would train the user to
+        # ignore the warnings that matter.
+        answer = self.exclusions(CDS_WITH_BSAI, preserve_regions=[[1, 9]],
+                                 avoid_restriction_sites=['BsaI'])
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(answer['checked'], ['BsaI'])
+        self.assertEqual(len(answer['removable']), 1)
+        self.assertIn('BsaI', answer['removable'][0])
+
+    def test_a_site_only_half_inside_a_locked_region_is_not_a_problem(self):
+        # Half of it is the run's to change, which is enough to take it out.
+        answer = self.exclusions(CDS_WITH_BSAI, preserve_regions=[[1, 15]],
+                                 avoid_restriction_sites=['BsaI'])
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(len(answer['removable']), 1)
+
+    def test_touching_locked_regions_together_hold_a_site(self):
+        answer = self.exclusions(CDS_WITH_BSAI, preserve_regions=[[1, 15], [16, 20]],
+                                 avoid_restriction_sites=['BsaI'])
+        self.assertTrue(answer['problems'])
+        self.assertEqual(answer['removable'], [])
+
+    def test_nothing_locked_leaves_nothing_to_report_as_a_problem(self):
+        answer = self.exclusions(CDS_WITH_BSAI, preserve_regions=[],
+                                 avoid_restriction_sites=['BsaI'])
+        self.assertEqual(answer['problems'], [])
+        self.assertEqual(len(answer['removable']), 1)
+
+    def test_a_locked_site_does_not_silence_what_could_not_be_checked(self):
+        from app.mrna import MANUFACTURE_NOT_CHECKED, MOTIFS_NOT_CHECKED, SEED_SITES_NOT_CHECKED
+        answer = self.exclusions(CDS_WITH_BSAI, avoid_restriction_sites=['BsaI'],
+                                 avoid_manufacture_restriction_sites=True,
+                                 avoid_sequences=['GAATTC'], avoid_micro_rna_seed_sites=True)
+        self.assertTrue(answer['problems'])
+        self.assertEqual(answer['skipped'], [MANUFACTURE_NOT_CHECKED, MOTIFS_NOT_CHECKED,
+                                             SEED_SITES_NOT_CHECKED])
 
     def test_a_clean_cds_reports_what_was_checked(self):
         answer = self.exclusions(PLAIN_CDS, avoid_restriction_sites=['BsaI'])
         self.assertEqual(answer['problems'], [])
         self.assertEqual(answer['checked'], ['BsaI'])
+        self.assertEqual(answer['removable'], [])
         self.assertEqual(answer['skipped'], [])
 
     def test_only_the_offending_enzyme_is_named_in_a_problem(self):
@@ -390,7 +435,7 @@ class ExclusionTests(ReuseEndpointTests):
         # Called directly, below the HTTP route's own test.
         from unittest import mock
         from app import mrna
-        item = mrna.ReuseInput(name='Input 1', sequence=PLAIN_CDS)
+        item = mrna.ReuseInput(name='Input 1', sequence=PLAIN_CDS, preserve_regions=[(1, 60)])
         settings = dict(PARAMETERS, avoid_restriction_sites=['BsaI', 'EcoRI'],
                         avoid_manufacture_restriction_sites=False,
                         avoid_sequences=[], avoid_micro_rna_seed_sites=False)

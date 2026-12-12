@@ -172,6 +172,17 @@
     return out.filter(([start,end])=>end>=start);
   }
 
+  // The nucleotides a run may not change, read from the record's own two fields:
+  // the field itself in "the whole CDS" mode, its complement in "only these
+  // regions" mode. One reading for the whole page, so the batch payload and the
+  // exclusion check can never disagree about what is locked.
+  function lockedRegions(record){
+    const ranges=parseRanges(record&&record.preserve);
+    if(!record||record.preserve_mode!=='regions')return ranges;
+    const length=String(record.sequence??'').replace(/\s/g,'').length*(record.kind==='protein'?3:1);
+    return complementRanges(ranges,length);
+  }
+
   // Plain text for a confirm dialog, so nothing here is escaped for HTML. It
   // names the fragment but never the worksheet: the worksheet is private.
   function promoteConfirmation(entry,version){
@@ -203,15 +214,20 @@
         +(version.promoted?' · in the library':''))}</option>`).join('')+'</select></label>';
   }
 
-  // What the web process could and could not check, in that order. A clean
-  // answer says which enzymes were looked for; it never says "all clear", because
-  // the manufacture-site list is only checked when the run itself starts.
+  // What the web process could and could not check, in that order. Only a site
+  // the run may not touch is a problem; one it can still reach is named as work
+  // the run will do. A clean answer says which enzymes were looked for; it never
+  // says "all clear", because the manufacture-site list is only checked when the
+  // run itself starts.
   function exclusionHtml(answer){
-    const problems=(answer&&answer.problems)||[],checked=(answer&&answer.checked)||[],skipped=(answer&&answer.skipped)||[];
-    if(!problems.length&&!checked.length&&!skipped.length)return '';
+    const problems=(answer&&answer.problems)||[],removable=(answer&&answer.removable)||[],
+      checked=(answer&&answer.checked)||[],skipped=(answer&&answer.skipped)||[];
+    if(!problems.length&&!removable.length&&!checked.length&&!skipped.length)return '';
     const lines=problems.map(text=>`<p class="mrna-exclusion-problem">${esc(text)}</p>`);
-    if(!problems.length&&checked.length)
-      lines.push(`<p class="mrna-exclusion-clear">No sites found for ${esc(checked.join(', '))} in this CDS.</p>`);
+    if(!problems.length&&!removable.length&&checked.length)
+      lines.push(`<p class="mrna-exclusion-clear">No sites found for ${esc(checked.join(', '))} in the locked DNA of this CDS.</p>`);
+    if(removable.length)
+      lines.push(`<p class="mrna-exclusion-removable muted">Outside the locked regions, the run removes: ${esc(removable.join(' · '))}.</p>`);
     if(skipped.length)
       lines.push(`<p class="mrna-exclusion-skipped">Not checked here: ${esc(skipped.join(' · '))}.</p>`);
     return `<div class="mrna-exclusions${problems.length?' has-problems':''}" role="status">${lines.join('')}</div>`;
@@ -224,12 +240,12 @@
   function failureNote(error,record){
     if(!record)return '';
     let ranges;
-    try{ranges=parseRanges(record.preserve);}catch(problem){return '';}
-    if(record.preserve_mode==='regions'){
-      if(!ranges.length)return '';
-      const length=String(record.sequence??'').replace(/\s/g,'').length*(record.kind==='protein'?3:1);
-      ranges=complementRanges(ranges,length);
-    }
+    try{
+      // "Only these regions" naming nothing is a run the page refuses, not a run
+      // with the whole CDS locked, so it gets no note either.
+      if(record.preserve_mode==='regions'&&!parseRanges(record.preserve).length)return '';
+      ranges=lockedRegions(record);
+    }catch(problem){return '';}
     if(!ranges.length)return '';
     return `Locked regions may be the cause: CDS bases ${formatRanges(merged(ranges))} are held fixed, including any already optimised versions reused here. Free some of them, or loosen the avoided sites or GC limits, and run again.`;
   }
@@ -243,5 +259,6 @@
 
   return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,placeOf,
     panelHtml,versionLabel,substituteSequence,substituteAssembly,parseRanges,formatRanges,
-    addRange,removeRange,complementRanges,promoteConfirmation,exclusionHtml,failureNote};
+    addRange,removeRange,complementRanges,lockedRegions,promoteConfirmation,exclusionHtml,
+    failureNote};
 });

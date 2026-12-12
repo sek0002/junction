@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator, field_validator
 from . import database as store
 from .auth import user_id
-from .mrna_restrictions import canonical_names, check_cds_exclusions, supported_names
+from .mrna_restrictions import canonical_names, recognition_hits, supported_names
 from .mrna_fragments import InvalidAssembly, fragment_ends, prepare_assembly, project_fragments
 from .mrna_promotion import default_name, promote
 from .mrna_history import (
@@ -677,8 +677,21 @@ class ReuseInput(BaseModel):
     # this the sequence fails the ACGT check and the kind that matches most
     # easily is the one kind that never matches at all.
     kind: Literal['nucleotide', 'protein'] = 'nucleotide'
+    # The CDS nucleotides this input's own settings hold fixed, 1-based and
+    # inclusive, as the page reads its preserve field in either mode. A site the
+    # run can still reach is a site the run removes, so only these regions can
+    # turn a site that is already there into something to warn about.
+    preserve_regions: list[tuple[int, int]] = Field(default_factory=list, max_length=2000)
     parameters: Parameters | None = None
     assembly: FragmentAssembly | None = None
+
+    @field_validator('preserve_regions')
+    @classmethod
+    def readable_regions(cls, value):
+        # A region that reads backwards or starts before the first base says
+        # nothing about what is locked, so it is dropped rather than refused:
+        # the batch beside it must still get its answer.
+        return [(start, end) for start, end in value if 1 <= start <= end]
 
     @field_validator('sequence')
     @classmethod
@@ -811,14 +824,43 @@ MOTIFS_NOT_CHECKED = 'Avoided sequences · checked during the run'
 SEED_SITES_NOT_CHECKED = 'microRNA seed sites · checked during the run'
 
 
+def merged_regions(regions):
+    """Sorted, non-overlapping 1-based inclusive ranges, touching ones joined.
+
+    Mirrors the page's own `merged`: 1-60 and 61-90 lock the same nucleotides
+    as 1-90, and a site lying across that join is held by both together.
+    """
+    joined = []
+    for start, end in sorted(regions):
+        if joined and start <= joined[-1][1]+1:
+            joined[-1][1] = max(joined[-1][1], end)
+        else:
+            joined.append([start, end])
+    return [(start, end) for start, end in joined]
+
+
+def is_locked(span, locked):
+    """Whether every base of this site is held fixed.
+
+    A site only partly locked still has bases the run may change, which is
+    enough to take the site out, so it is not reported as a problem.
+    """
+    start, end = span
+    return any(low <= start and end <= high for low, high in locked)
+
+
 def exclusion_answer(item, settings):
     """What the web process can say about the CDS this input would submit.
+
+    Only a site the run cannot reach is a problem: a site inside this input's
+    locked regions stays after the run, while one outside them is the run's to
+    remove and saying otherwise would be a warning about nothing.
 
     The manufacture-site list lives in the optimiser's own runtime, so that
     check is reported as skipped rather than as clean; so is every enzyme when
     Biopython is missing. Nothing here may import mrnarchitect.
     """
-    answer = {'name': item.name, 'problems': [], 'checked': [], 'skipped': []}
+    answer = {'name': item.name, 'problems': [], 'removable': [], 'checked': [], 'skipped': []}
     if item.kind == 'protein':
         answer['skipped'].append('Protein input · no DNA to check until it is optimised')
         return answer
@@ -836,13 +878,16 @@ def exclusion_answer(item, settings):
     except ValueError as error:
         answer['problems'].append(str(error))
         names = []
+    locked = merged_regions(item.preserve_regions)
     for name in names:
         answer['checked'].append(name)
-        try:
-            check_cds_exclusions(coding, {'avoid_restriction_sites': [name],
-                                          'avoid_manufacture_restriction_sites': False})
-        except ValueError as error:
-            answer['problems'].append(str(error))
+        for start, end in recognition_hits(coding, name):
+            if is_locked((start, end), locked):
+                answer['problems'].append(
+                    f'Excluded {name} recognition site at CDS bases {start}–{end} is inside a '
+                    f'locked region, so the run cannot remove it.')
+            else:
+                answer['removable'].append(f'{name} at CDS bases {start}–{end}')
     if settings['avoid_manufacture_restriction_sites']:
         answer['skipped'].append(MANUFACTURE_NOT_CHECKED)
     # The run enforces these too; this process has no scanner for them.
@@ -855,7 +900,12 @@ def exclusion_answer(item, settings):
 
 @router.post('/exclusions')
 def exclusion_check(payload: ReuseRequest):
-    """Which of the batch's exclusions the submitted CDS already breaks, and which could not be checked here."""
+    """Which of the batch's exclusions this CDS breaks in DNA the run may not change.
+
+    Sites the run can still reach are named apart, as work it will do rather
+    than as something wrong, and everything this process cannot check is still
+    named as unchecked.
+    """
     user_id()
     return {'inputs': [exclusion_answer(item, (item.parameters or payload.parameters).model_dump())
                        for item in payload.inputs]}
