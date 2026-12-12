@@ -23,10 +23,18 @@
   const species=value=>SPECIES[value]||value||'Unknown species';
   const method=value=>METHODS[value]||value||'Unknown method';
 
+  // Where a promoted row sits. Promotion puts DNA in the library; nobody has to
+  // have shelved it, and until someone does there is no tube to send anyone to.
+  const NO_TUBE='no tube yet';
   function placeOf(promoted){
     const well=[promoted.plate_id||'',promoted.well||''].filter(Boolean).join(' / ');
-    return [promoted.location||'',well].filter(Boolean).join(' · ')||'Location not set';
+    return [promoted.location||'',well].filter(Boolean).join(' · ')||NO_TUBE;
   }
+
+  // The card's one sentence about the library, written once so the places that
+  // draw it cannot drift and no entry can be told twice.
+  const libraryLine=promoted=>placeOf(promoted)===NO_TUBE
+    ?'In the library · '+NO_TUBE:'In the library at '+placeOf(promoted);
 
   // A worksheet restored from disk remembers only the state word. Without a
   // source there is nothing truthful to put on a card, and a card that filled
@@ -42,7 +50,7 @@
       ?`<p class="mrna-reuse-differs">Settings differ: ${esc((entry.differences||[]).join(', '))}</p>`
       :'<p class="mrna-reuse-same">Optimised under these settings.</p>';
     const place=entry.promoted
-      ?`<p class="mrna-reuse-place">In the library at ${esc(placeOf(entry.promoted))}</p>`
+      ?`<p class="mrna-reuse-place">${esc(libraryLine(entry.promoted))}</p>`
       :'<p class="mrna-reuse-place muted">This fragment has not been ordered yet.</p>';
     return `<article class="mrna-reuse-card is-${state}">`
       +`<h4>${esc(entry.fragment_name||'Donor fragment')}</h4>`
@@ -196,8 +204,10 @@
     const apply=entry.substitute
       ?'<button type="button" class="secondary compact" data-reuse-apply>Use the optimised version</button>'
       :`<p class="mrna-reuse-blocked muted">${esc(entry.substitute_blocked||'This donor cannot be substituted here.')}</p>`;
+    // The card above has already said where it is; saying it again here only
+    // gives the two lines a chance to disagree.
     const promote=entry.promoted
-      ?`<p class="mrna-reuse-place">In the library at ${esc(placeOf(entry.promoted))}</p>`
+      ?''
       :`<button type="button" class="secondary compact" data-reuse-promote${canPromote?'':' disabled'}>Add to library</button>`
         +`<small class="mrna-reuse-shared muted">Promotion ${esc(SHARED)}.`
         +(canPromote?'':' Uploading to the library needs the upload right, which this account does not have.')+'</small>';
@@ -259,6 +269,6 @@
 
   return {stateFor,markerFor,cardHtml,bands,snapshotReuse,restoreReuse,placeOf,
     panelHtml,versionLabel,substituteSequence,substituteAssembly,parseRanges,formatRanges,
-    addRange,removeRange,complementRanges,lockedRegions,promoteConfirmation,exclusionHtml,
-    failureNote};
+    addRange,removeRange,complementRanges,lockedRegions,libraryLine,promoteConfirmation,
+    exclusionHtml,failureNote};
 });

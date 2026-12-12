@@ -266,7 +266,21 @@ test('promotion says the library is shared with everyone', () => {
 test('an already promoted donor names its library row instead', () => {
   const html = panelHtml([{ ...entry, promoted: placed }], { canPromote: true });
   assert.doesNotMatch(html, /data-reuse-promote/);
-  assert.match(html, /Location not set/);
+  assert.match(html, /In the library/);
+});
+// Until a promoted row is shelved it has no tube, which is every promoted row
+// on the day it is made; "In the library at Location not set" reads as a bug.
+test('a promoted row nobody has shelved says so rather than naming a place', () => {
+  const html = panelHtml([{ ...entry, promoted: placed }], { canPromote: true });
+  assert.match(html, /In the library · no tube yet/);
+  assert.doesNotMatch(html, /Location not set/);
+  assert.doesNotMatch(html, /In the library at/);
+});
+test('the library line is printed once for one entry, not once per renderer', () => {
+  const html = panelHtml([{ ...entry, promoted: { ...placed, plate_id: 'P7', well: 'C02' } }],
+    { canPromote: true });
+  assert.equal((html.match(/In the library/g) || []).length, 1);
+  assert.match(html, /In the library at P7 \/ C02/);
 });
 test('panel markup escapes hostile text', () => {
   const hostile = '<script>x</script>';
@@ -302,7 +316,7 @@ test('a chip whose donors are all blocked is not actionable', () => {
 test('the library place of a stock is readable on its own', () => {
   const { placeOf } = require('../app/static/mrna-reuse.js');
   assert.equal(placeOf({ id: 7, plate_id: 'P3', well: 'B4', location: 'Freezer 2' }), 'Freezer 2 · P3 / B4');
-  assert.equal(placeOf(placed), 'Location not set');
+  assert.equal(placeOf(placed), 'no tube yet');
 });
 
 /* In "only these regions" the field is the optimise list, so reusing a region
@@ -598,4 +612,12 @@ test('a clean answer still says no site was found in the locked DNA', () => {
 test('the exclusion note escapes the sites it was handed', () => {
   assert.doesNotMatch(exclusionHtml({ problems: [], checked: [], skipped: [],
     removable: ['<img src=x onerror=1>'] }), /<img/);
+});
+
+/* A restored worksheet must not keep the panel the previous one opened: it
+   would be anchored at a record that no longer exists and offering its reuse. */
+test('restoring a worksheet closes the reuse panel', () => {
+  const restoreBody = mrnaSource.slice(mrnaSource.indexOf('  function restore(saved){'));
+  assert.match(restoreBody.slice(0, restoreBody.indexOf('structureComparer.restore')),
+    /closeReusePanel\(\)/);
 });
