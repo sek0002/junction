@@ -5,6 +5,7 @@ from hashlib import sha256
 import re
 
 from .exports import parse_sequence_file
+from .restrictions import restriction_map
 
 from .alignment import _align, _anchors, _rc, _summarize, compare_sequences, infer_database_candidates, rank_candidates
 from .sequence_engine import digest_fragment, restriction_sites
@@ -288,7 +289,8 @@ def compare_record(record,fragments,references,enzyme='auto',infer=True):
         fragments_result['metadata']['matched_fragments'] = len(hits)
     counts=Counter(site['enzyme'] for site in restriction_sites(query,circular=circular) if site['enzyme'] in ('BsaI','BsmBI'))
     compatible=ranked[0].get('assembly_enzymes',[]) if ranked and ranked[0]['adjusted_identity']>=.95 else []
-    return {'query_name':record['name'],'query_length':len(query),'query_sequence':query,'query_features':record.get('features',[]),
+    return {'query_restriction_map':restriction_map(query, circular),
+        'query_name':record['name'],'query_length':len(query),'query_sequence':query,'query_features':record.get('features',[]),
         'query_coding_analysis':query_translation_report(query,record.get('features'),circular) if not ranked else None,'query_circular':circular,'matches':ranked,
         'candidate_count':len(combined),'inferred_count':len(inferred),'search':{'modes':metadata,'routes_explored':sum(v.get('routes_explored',0) for v in metadata.values()),'complete_search':all(v['complete_search'] for v in metadata.values()) if metadata else None},
         'enzyme_detection':{'mode':enzyme,'tested':list(modes),'site_counts':dict(counts),'compatible_assembly_modes':compatible,

@@ -10,13 +10,11 @@ function fixture(result={name:'Draft',sequence:'ACGT',circular:false}){
     classList:{items:new Set(),contains(x){return this.items.has(x);},add(x){this.items.add(x);},remove(x){this.items.delete(x);},toggle(x,on){on?this.add(x):this.remove(x);}},
     append(child){child.parentNode=this;},insertBefore(child){child.parentNode=this;},focus(){},showModal(){this.open=true;}});return nodes.get(id);};
   const panel=node('panel'),tooltip=node('map-tooltip');panel.parentNode=node('results');panel.nextSibling=null;tooltip.parentNode=node('body');tooltip.nextSibling=null;
-  node('sequence-start').value='121';node('map-site-filter').value='Delta';node('map-cutter-filter').value='2';node('feature-detail').textContent='Draft selection';node('viewer-name-status').textContent='Updated';
+  node('sequence-start').value='121';node('feature-detail').textContent='Draft selection';node('viewer-name-status').textContent='Updated';
   let resolve;const pending=new Promise(r=>resolve=r);const renders=[];
   const state={result,mapMode:'linear',selectedFeature:{start:120},parts:[]};
   const context={window:{},state,$:node,document:{activeElement:node('view-button'),querySelector:()=>panel},assemblyCheckTimer:null,checkCounter:0,viewerRenameTimer:null,
-    clearTimeout(){},setTimeout(){},checkAssembly(){},hideMapTooltip(){},api:()=>pending,renderResult:filters=>{
-      node('map-site-filter').value=filters.enzyme||'all';
-      node('map-cutter-filter').value=filters.cuts||'all';
+    clearTimeout(){},setTimeout(){},checkAssembly(){},hideMapTooltip(){},api:()=>pending,renderResult:()=>{
       renders.push(state.result);
     }};
   vm.createContext(context);vm.runInContext(viewer,context);
@@ -26,11 +24,9 @@ test('saved viewer restores draft, selection, sequence position and DOM on retur
   const f=fixture(),original=f.state.result;const opening=f.viewPlasmid(7);
   f.resolve({id:7,name:'Saved',sequence:'GGCC',circular:true});await opening;
   assert.equal(f.state.result.name,'Saved');assert.equal(f.panel.parentNode.id,'plasmid-view-host');
-  assert.equal(f.node('map-site-filter').value,'all');assert.equal(f.node('map-cutter-filter').value,'all');
-  f.node('sequence-start').value=1;f.node('map-site-filter').value='none';f.node('plasmid-view-dialog').open=false;f.restorePlasmidViewer();
+  f.node('sequence-start').value=1;f.node('plasmid-view-dialog').open=false;f.restorePlasmidViewer();
   assert.equal(f.state.result,original);assert.equal(f.state.mapMode,'linear');assert.equal(f.state.selectedFeature.start,120);
-  assert.equal(f.node('sequence-start').value,'121');assert.equal(f.node('map-site-filter').value,'Delta');
-  assert.equal(f.node('map-cutter-filter').value,'2');
+  assert.equal(f.node('sequence-start').value,'121');
   assert.equal(f.panel.parentNode.id,'results');assert.equal(f.node('map-tooltip').parentNode.id,'body');
 });
 test('outside close while loading ignores the late response',async()=>{
@@ -60,66 +56,50 @@ test('Design previews reuse the map read-only and restore the original assembly 
   assert.equal(f.node('plasmid-view-context').textContent,'');
 });
 
-function pickerFixture(names,initial){
-  const select=()=>({replaceChildren(...options){this.options=options;},change(value){this.value=value;this.onchange();}});
-  const cutters=select(),picker=select();
-  const Option=class{constructor(text,value){this.text=text;this.value=value;}};
-  const context=vm.createContext({Option,PlasmidFeatures:require('../app/static/plasmid-features.js')});
-  vm.runInContext(source.slice(source.indexOf('function createSitePicker('),source.indexOf('let mapSites=')),context);
-  const rows=names.map(enzyme=>Object.freeze({enzyme}));
-  const selected=context.createSitePicker(rows,cutters,picker,()=>{},initial);
-  return {cutters,picker,annotations:context.PlasmidFeatures.previewAnnotations,values:()=>picker.options.map(o=>o.value),indices:()=>Array.from(selected(),s=>s.index)};
-}
-test('preview picker lists detected names, exact counts and original marker indices',()=>{
-  const f=pickerFixture(['Zulu','Beta','Alpha','Zulu','Beta','Zulu','Delta']);
-  assert.deepEqual(f.values(),['all','Alpha','Beta','Delta','Zulu','none']);
-  assert.equal(f.picker.options[1].text,'Alpha · 1 site');
-  assert.equal(f.picker.options[2].text,'Beta · 2 sites');
-  f.cutters.change('1');
-  assert.deepEqual(f.values(),['all','Alpha','Delta','none']);
-  assert.deepEqual(f.indices(),[2,6]);
-  f.picker.change('Delta');
-  assert.deepEqual(f.indices(),[6]);
-  f.cutters.change('2');
-  assert.deepEqual(f.values(),['all','Beta','none']);
-  assert.deepEqual(f.indices(),[1,4]);
-  f.cutters.change('all');
-  assert.equal(f.indices().length,7);
-  f.picker.change('none');
-  assert.deepEqual(f.indices(),[]);
+const picker=require('../app/static/enzyme-picker.js');
+const features=require('../app/static/plasmid-features.js');
+test('search and cut filters keep the draft across queries and leave saved markers unchanged',()=>{
+  const catalog=['BamHI','BsaI','BsmBI','EcoRI','HindIII'];
+  picker.init({restriction_catalog:catalog,restriction_selection:['BsaI','BsmBI','HindIII']});
+  const sites=['EcoRI','BsaI','EcoRI','BsmBI','BamHI','BamHI','BamHI'].map(enzyme=>Object.freeze({enzyme}));
+  const counts=picker.countsFor(sites),draft=new Set(['BamHI','EcoRI','HindIII']);
+  assert.deepEqual(picker.matches('  Bs ','all',counts,draft),['BsaI','BsmBI']);
+  assert.deepEqual(picker.matches('hINd','all',counts,draft),['HindIII']);
+  assert.deepEqual(picker.matches('hINd','detected',counts,draft),[]);
+  assert.deepEqual(picker.matches('xyz','selected',counts,draft),[]);
+  assert.deepEqual(picker.matches('','selected',counts,draft),[...draft]);
+  assert.deepEqual(picker.matches('','1',counts,draft),['BsaI','BsmBI']);
+  assert.deepEqual(picker.matches('','2',counts,draft),['EcoRI']);
+  assert.deepEqual(picker.matches('','3',counts,draft),['BamHI']);
+  assert.deepEqual(picker.visibleSites(sites).map(s=>s.index),[1,3]);
 });
-test('combined option requires both names to be visible, and empty records have no choices',()=>{
-  const pair='BsmBI + BsaI';
-  const f=pickerFixture(['BsmBI','BsaI','BsaI','Other'],{enzyme:pair});
-  assert.deepEqual(f.indices(),[0,1,2]);
-  f.cutters.change('1');
-  assert.deepEqual(f.values(),['all','BsmBI','Other','none']);
-  const g=pickerFixture(['Other'],{cuts:'2',enzyme:pair});
-  assert.equal(g.cutters.value,'all');
-  assert.equal(g.cutters.options[2].disabled,true);
-  assert.deepEqual(g.indices(),[0]);
-  const empty=pickerFixture([]);
-  assert.ok(empty.picker.disabled&&empty.cutters.disabled);
-  assert.equal(empty.picker.options[0].text,'No sites detected');
-  assert.deepEqual(empty.indices(),[]);
+test('no fallback or truncation when the saved selection is empty, absent or large',()=>{
+  const sites=Array.from({length:80},(_,i)=>({enzyme:'E'+i}));
+  for(const names of [[],['Absent']]){
+    picker.init({restriction_selection:names});
+    assert.deepEqual(picker.visibleSites(sites),[]);
+  }
+  picker.init({restriction_selection:sites.map(s=>s.enzyme)});
+  assert.equal(picker.visibleSites(sites).length,80);
+  assert.deepEqual(picker.visibleSites(Array(4).fill(sites[0])),[]);
 });
 test('existing named annotations supplement the picker without duplicating sites or matching genes',()=>{
-  const f=pickerFixture([]);
+
   const record={sequence:' '.repeat(120),restriction_sites:[{enzyme:'BsaI',start:5,end:10}],
     features:[{type:'misc_feature',label:'BsaI',start:5,end:10},
       {type:'misc_feature',label:'EcoRI site',start:40,end:43},
       {type:'restriction_site',label:'ecoRI',start:80,end:84},
       {type:'CDS',label:'BamHI',start:50,end:70},
       {type:'misc_feature',label:'Other',start:20,end:25}]};
-  const annotations=f.annotations(record);
+  const annotations=features.previewAnnotations(record);
   assert.deepEqual(Array.from(annotations,s=>s.enzyme),['BsaI','EcoRI','EcoRI']);
   assert.equal(record.restriction_sites.length,1);
-  const g=pickerFixture(Array.from(annotations,s=>s.enzyme));
-  g.cutters.change('2');
-  assert.deepEqual(g.values(),['all','EcoRI','none']);
+  assert.equal(features.siteName(record.features[3]),null);
+  features.setCatalog(['AarI']);
+  assert.equal(features.siteName({type:'misc_binding',qualifiers:{bound_moiety:['AarI']}}),'AarI');
 });
 
-test('reopening before the queued close event keeps the original draft and filters',async()=>{
+test('reopening before the queued close event keeps the original draft',async()=>{
   const f=fixture(),draft=f.state.result;
   const open=name=>f.context.window.JunctionSequenceViewer.open({name,sequence:'AAAA',circular:false});
   await open('First');
@@ -129,6 +109,28 @@ test('reopening before the queued close event keeps the original draft and filte
   f.node('plasmid-view-dialog').open=false;
   f.restorePlasmidViewer();
   assert.equal(f.state.result,draft);
-  assert.equal(f.node('map-site-filter').value,'Delta');
-  assert.equal(f.node('map-cutter-filter').value,'2');
+});
+
+test('Biopython maps filter by cuts independently of site count and ignore excluded annotations',()=>{
+  const record={sequence:'A'.repeat(100),restriction_sites:[{enzyme:'Excluded',start:0}],restriction_map:{enzymes:{
+    BsaI:{motif:'GGTCTC',size:6,starts:[-5,98],cuts:[8,92]},
+    BcgI:{motif:'CGANNNNNNTGC',size:12,starts:[30],cuts:[20,54]},
+    EcoRI:{motif:'GAATTC',size:6,starts:[5,12,80],cuts:[6,13,81]},
+    BamHI:{motif:'GGATCC',size:6,starts:[32],cuts:[33]},
+    Unknown:{motif:'A',size:1,starts:[1],cuts:null},
+    Frequent:{motif:'A',size:1,starts:[1,2,3,4],cuts:[1,2,3,4]}
+  }}};
+  const sites=features.previewAnnotations(record);
+  assert.equal(sites.length,7);
+  const counts=picker.countsFor(sites);
+  assert.equal(counts.get('BcgI'),2);
+  assert.equal(counts.get('EcoRI'),3);
+  picker.init({restriction_selection:['BsaI','BcgI']});
+  const [reverse,wrapped,dual]=picker.visibleSites(sites);
+  assert.equal(reverse.strand,-1);
+  assert.equal(reverse.start,4);
+  assert.equal(wrapped.wraps_origin,true);
+  assert.equal(wrapped.end,103);
+  assert.equal(dual.siteCount,1);
+  assert.equal(dual.cutCount,2);
 });

@@ -12,6 +12,7 @@ import math
 import re
 import textwrap
 from datetime import datetime, timezone
+from itertools import chain
 from typing import Any
 
 from openpyxl import Workbook
@@ -22,6 +23,7 @@ from openpyxl.workbook.properties import CalcProperties
 from openpyxl.worksheet.datavalidation import DataValidation
 
 
+from . import restrictions
 from .plate_labels import label_workbook_plates
 
 DNA_LETTERS = set("ACGTRYSWKMBDHVN")
@@ -88,6 +90,7 @@ def genbank_bytes(
     features: list[dict[str, Any]] | None = None,
     circular: bool = True,
     notes: str | list[str] | None = None,
+    *, restriction_map=None,
 ) -> bytes:
     """Write one DNA record, including imported feature qualifiers and joins."""
     seq = _sequence(sequence)
@@ -109,14 +112,21 @@ def genbank_bytes(
     lines.append("FEATURES             Location/Qualifiers")
     if not any(feature.get("type") == "source" for feature in features or []):
         lines.extend([f"     source          1..{len(seq)}", '                     /organism="synthetic DNA construct"', '                     /mol_type="other DNA"'])
-    for feature in features or []:
+    mapping = restriction_map or restrictions.restriction_map(seq, circular)
+    sites = restrictions.genbank_sites(mapping, len(seq)) if mapping else ()
+    for feature in chain(restrictions.export_features(features or []), sites):
         feature_type = re.sub(r"[^A-Za-z0-9_'*-]", "_", str(feature.get("type") or "misc_feature"))[:15]
         location = _feature_location(feature, len(seq))
         # Location wrapping is at commas so a round trip rejoins it exactly.
         if len(location) <= 58:
             lines.append(f"     {feature_type:<15} {location}")
         else:
-            chunks = textwrap.wrap(location, 58, break_long_words=True, break_on_hyphens=False)
+            chunks = []
+            while len(location) > 58:
+                split = location.rfind(',', 0, 58) + 1 or 58
+                chunks.append(location[:split])
+                location = location[split:]
+            chunks.append(location)
             lines.append(f"     {feature_type:<15} {chunks[0]}")
             lines.extend("                     " + chunk for chunk in chunks[1:])
         qualifiers = dict(feature.get("qualifiers") or {})
@@ -227,6 +237,11 @@ def parse_genbank(text: str) -> list[dict[str, Any]]:
                     value += ("" if key in {"translation", "transcription"} else " ") + line
                 quoted = value.startswith('"') and (len(value.replace('""', "")) - len(value.replace('""', "").replace('"', ""))) % 2 == 1
             commit()
+            # Derived features are regenerated from the final sequence and topology.
+            # Never merge stale map coordinates into the user's annotations.
+            if (feature["type"] == "misc_binding" and
+                    str(qualifiers.get("note", [""])[0]).startswith(restrictions.GENERATED + " ")):
+                continue
             segments = _location_segments(feature["raw_location"])
             feature.update({
                 "qualifiers": qualifiers,
@@ -749,8 +764,8 @@ def make_workbook(
             notes.append('Nested cassette(s): '+', '.join(('Separate first' if g['mode']=='separate' else 'Together')+' / '+g['cassette']['enzyme'] for g in nested))
         target_seq = digest.get("target", "")
         if target_seq:
-            retained = restriction_sites(digest.get("sequence") or target_seq)
-            counts = {name: sum(site["enzyme"] == name for site in retained) for name in ("BsmBI", "BsaI", "BbsI", "HindIII")}
+            retained = restrictions.restriction_map(digest.get("sequence") or target_seq)
+            counts = {name: len(entry["cuts"]) for name, entry in restrictions.selected_items(retained)}
             additional = [f"{name}: {count}" for name, count in counts.items() if count and name != enzyme]
             if additional:
                 notes.append("Retained sites — " + "; ".join(additional))

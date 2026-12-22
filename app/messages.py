@@ -45,6 +45,12 @@ def initialize(db):
                (VERSION, json.dumps(RELEASE_NOTES)))
 
 
+def _visible_notes(notes):
+    """Omit the old navigation reminder without rewriting historical posts."""
+    reminder = "Read release notes in Messages under System. Dismissing this banner marks the update as read."
+    return [note for note in json.loads(notes) if note != reminder]
+
+
 def release_summary(db, me):
     # Only count releases since sign-up, always including the current release.
     row = db.execute("""
@@ -59,7 +65,7 @@ def release_summary(db, me):
     """, (me, VERSION)).fetchone()
     summary = dict(row)
     summary['show_banner'] = bool(row['show_banner'])
-    summary['notes'] = json.loads(row['notes']) if summary['show_banner'] else []
+    summary['notes'] = _visible_notes(row['notes']) if summary['show_banner'] else []
     return summary
 
 
@@ -71,7 +77,7 @@ def release_thread(db, before, after):
         AND (:before IS NULL OR id<:before) AND (:after IS NULL OR id>:after)
         ORDER BY id {order} LIMIT :size
     """, dict(version=VERSION, before=before, after=after, size=PAGE+1)).fetchall()
-    items = [dict(row) | {'sender_id': SYSTEM, 'notes': json.loads(row['notes'])}
+    items = [dict(row) | {'sender_id': SYSTEM, 'notes': _visible_notes(row['notes'])}
              for row in rows[:PAGE]]
     if after is None:
         items.reverse()

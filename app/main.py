@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, field_validator
 
-from . import database as store
+from . import database as store, restrictions
 from .plasmid_library import router as plasmid_library_router
 from .version import VERSION
 from .messages import router as messages_router
@@ -273,6 +273,8 @@ def fragment(fragment_id:int,enzyme:Literal['BsaI','BsmBI','BsmBI + BsaI']='BsaI
     result=store.get_fragment(fragment_id)
     if result is None:
         raise HTTPException(404,'Fragment not found.')
+    with store.connection() as db:
+        result.update(restrictions.fragment_maps(db, result))
     parsed=fragment_orientations(result['sequence'],enzyme)[0]
     return result | {'digest':parsed,'forward_digest':parsed,'reverse_complement':False,'orientation':1,'sites':restriction_sites(result['sequence'])}
 
@@ -281,7 +283,23 @@ def fragment(fragment_id:int,enzyme:Literal['BsaI','BsmBI','BsmBI + BsaI']='BsaI
 def fragment_details(fragment_id:int):
     part=store.get_fragment(fragment_id)
     if part is None:raise HTTPException(404,'Fragment not found.')
+    with store.connection() as db:
+        part.update(restrictions.fragment_maps(db, part))
     return part | {'inventory':inventory_records([part])[0]} | fragment_site_info(part['sequence'],part['construct_sequence'])
+
+
+@app.get('/api/fragments/{fragment_id}/genbank')
+def fragment_genbank(fragment_id:int, kind:Literal['sequence','construct_sequence']='sequence'):
+    part = store.get_fragment(fragment_id)
+    if not part or not part[kind]:
+        raise HTTPException(404, 'Fragment or construct not found.')
+    construct = kind == 'construct_sequence'
+    name = part['name'] + ('_construct' if construct else '')
+    features = [] if construct else part['custom_metadata'].get('features', [])
+    with store.connection() as db:
+        mapping = restrictions.restriction_map(part[kind], db=db)
+    return download(genbank_bytes(name, part[kind], features, circular=False, notes=part['notes'],
+                                  restriction_map=mapping), name+'.gb', 'text/plain')
 
 
 class StockUpdate(BaseModel):
@@ -402,26 +420,44 @@ def plate_record(plate_id):
 def export_plate_map(plate_id:str):
     plate=plate_record(plate_id)
     output=io.StringIO();writer=csv.writer(output)
-    writer.writerow(['Name','Plate ID','Well','Sequence','Construct sequence','Yield ng','Stock ng/ul','Resuspension ul','Notes','Archived'])
-    for part in sorted(store.plate_fragments(plate_id),key=lambda p:(p['well'][0],int(p['well'][1:]))):
-        writer.writerow([part.get(key,'') for key in ('name','plate_id','well','sequence','construct_sequence','yield_ng','stock_ng_ul','resuspension_ul','notes')]+[bool(plate['archived_at'] or part['archived_at'])])
+    writer.writerow(['Name','Plate ID','Well','Sequence','Construct sequence','Yield ng','Stock ng/ul','Resuspension ul','Notes','Archived',
+                     'Fragment cutters (1–3 cuts)', 'Construct cutters (1–3 cuts)'])
+    with store.connection() as db:
+        for part in sorted(store.plate_fragments(plate_id),key=lambda p:(p['well'][0],int(p['well'][1:]))):
+            maps = restrictions.fragment_maps(db, part)
+            writer.writerow([part.get(key,'') for key in ('name','plate_id','well','sequence','construct_sequence','yield_ng','stock_ng_ul','resuspension_ul','notes')]
+                + [bool(plate['archived_at'] or part['archived_at'])]
+                + [restrictions.summary(maps.get(key))
+                   for key in ('restriction_map','construct_restriction_map')])
     safe=''.join(c if c.isalnum() or c in '-_' else '_' for c in plate_id)[:100] or 'Plate'
     return download(output.getvalue().encode('utf-8-sig'),safe+'.csv','text/csv')
 
 
 @app.get('/api/plates/detail')
 def plate_map_details(plate_id:str):
+    return _plate_details(plate_id)
+
+
+def _plate_details(plate_id, *, exporting=False):
     record=plate_record(plate_id);parts=store.plate_fragments(plate_id)
     planned={p['id']:p for p in inventory_records(parts)}
     rows=[{k:v for k,v in part.items() if k not in ('sequence','construct_sequence')} |
         {'inventory':planned[part['id']]} | fragment_site_info(part['sequence'],part['construct_sequence'])
         for part in parts]
+    with store.connection() as db:
+        for row, part in zip(rows, parts):
+            if exporting:
+                row.update(restrictions.fragment_maps(db, part))
+                mapping = row['restriction_map']
+            else:
+                mapping = restrictions.restriction_map(part['sequence'], db=db)
+            row['selected_cutters'] = [name for name, _ in restrictions.selected_items(mapping)]
     return record | {'fragments':rows,'display_id':plate_aliases(p['plate_id'] for p in store.plate_records(include_archived=True))[plate_id]}
 
 
 @app.get('/api/plates/well-list')
 def export_plate_well_list(plate_id:str,format:Literal['pdf','csv','xlsx']='pdf',layout:Literal['auto','96','384']='auto'):
-    plate=plate_map_details(plate_id)
+    plate=_plate_details(plate_id, exporting=True)
     chosen=plate['format'] if layout=='auto' else int(layout)
     if chosen<plate['format']:raise HTTPException(422,'The selected layout cannot contain all occupied wells.')
     safe=''.join(c if c.isalnum() or c in '-_' else '_' for c in plate['display_id'])[:100] or 'Plate'
@@ -441,6 +477,8 @@ def plasmid(plasmid_id:int):
     result=store.get_plasmid(plasmid_id)
     if not result:
         raise HTTPException(404,'Plasmid not found.')
+    with store.connection() as db:
+        result['restriction_map'] = restrictions.restriction_map(result['sequence'], result['circular'], db)
     return result | {'restriction_sites':restriction_sites(result['sequence'],circular=result['circular']),
         'backbone_options':backbone_template_info(result['sequence'],True)}
 
@@ -477,7 +515,7 @@ def update_plasmid(plasmid_id:int,payload:PlasmidUpdate):
 @app.get('/api/plasmids/{plasmid_id}/genbank')
 def plasmid_genbank(plasmid_id:int):
     p=plasmid(plasmid_id)
-    return download(genbank_bytes(p['name'],p['sequence'],p['features'],circular=p['circular'],notes=p.get('notes')),p['name']+'.gb','text/plain')
+    return download(genbank_bytes(p['name'],p['sequence'],p['features'],circular=p['circular'],notes=p.get('notes'),restriction_map=p['restriction_map']),p['name']+'.gb','text/plain')
 
 
 def download(content,filename,media='application/octet-stream'):
@@ -1006,7 +1044,10 @@ def export_build_genbanks(export_date:date | None=None):
 
 @app.post('/api/assemblies/preview')
 def preview(payload:AssemblyRequest):
-    return build(payload)[0]
+    result = build(payload)[0]
+    if result.get('sequence'):
+        result['restriction_map'] = restrictions.restriction_map(result['sequence'], result['circular'])
+    return result
 
 
 @app.post('/api/assemblies')

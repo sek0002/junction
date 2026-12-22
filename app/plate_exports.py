@@ -5,6 +5,7 @@ import math
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from . import restrictions
 from .exports import _safe_cell
 from .plate_labels import plate_label
 
@@ -48,7 +49,7 @@ def snapshot(plate, layout=None):
         basis=('Saved' if inv['saved'] else 'Planned (unmeasured)')
         if inv['saved'] and 'unmeasured' in (inv.get('concentration_basis') or '').lower():basis='Saved plan (unmeasured)'
         values=[result['display_id'],part['well'],part['name'],part['length'],length,inv['resuspension_ul'],stock,use,
-                ', '.join(part['detected_enzymes']),left,right,basis,'Archived' if archived else 'Active',
+                ', '.join(part.get('selected_cutters', part['detected_enzymes'])),left,right,basis,'Archived' if archived else 'Active',
                 '; '.join(warnings),PMOL,'1:1']
         result['rows'].append({'values':values,'part':part,'archived':archived,'warnings':warnings})
     return result
@@ -93,6 +94,17 @@ def csv_bytes(headers, rows):
     return output.getvalue().encode('utf-8-sig')
 
 
+SITE_HEADERS = ['Plate', 'Well', 'Fragment', 'Linear DNA'] + restrictions.HEADERS
+
+
+def site_rows(data):
+    for row in data['rows']:
+        part = row['part']
+        for key, label in [('restriction_map', 'Fragment'), ('construct_restriction_map', 'Construct')]:
+            for values in restrictions.restriction_rows(part.get(key)):
+                yield [data['plate_id'], part['well'], part['name'], label, *values]
+
+
 def excel_bytes(data, png):
     from openpyxl import Workbook
     from openpyxl.drawing.image import Image
@@ -121,6 +133,17 @@ def excel_bytes(data, png):
                 ws.row_dimensions[r].height=max(32,14*max(math.ceil(len(str(v or ''))/max(8,width-2)) for v,width in zip(rows[r-6],widths)))
         for c,width in enumerate(widths,1):ws.column_dimensions[get_column_letter(c)].width=width
         ws.freeze_panes='D6';ws.auto_filter.ref=f'A5:{get_column_letter(len(headers))}{ws.max_row}';ws.print_title_rows='1:5'
+    sites = None
+    for row in site_rows(data):
+        if sites is None:
+            sites = wb.create_sheet('Restriction sites')
+            sites.append(SITE_HEADERS)
+            sites.freeze_panes = 'E2'
+            for i,width in enumerate([25,8,35,14,16,9,24,26,26,30],1):
+                sites.column_dimensions[get_column_letter(i)].width = width
+        sites.append([_safe_cell(value) for value in row])
+    if sites is not None:
+        sites.auto_filter.ref = sites.dimensions
     for ws in wb:
         ws.sheet_view.showGridLines=False;ws['A1'].font=Font(size=16,bold=True,color='235C50');ws['A2'].font=Font(size=11,color='46665D')
         ws.sheet_properties.pageSetUpPr.fitToPage=True;ws.page_setup.orientation='landscape';ws.page_setup.paperSize=ws.PAPERSIZE_A3;ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0
@@ -144,7 +167,7 @@ def pdf_bytes(data,png):
         vals=row['values'];values=[vals[c] for c in columns];values[1]+= ' [Archived]' if row['archived'] else '';values[10]='Saved plan' if 'Saved plan' in values[10] else 'Planned' if 'Planned' in values[10] else values[10]
         table_rows.append([paragraph(f'{v:.2f}' if isinstance(v,float) else '—' if v is None else v) for v in values])
     def table(rows,widths):
-        result=LongTable(rows,colWidths=widths,repeatRows=1,hAlign='LEFT')
+        result=LongTable(rows,colWidths=widths,repeatRows=1,splitInRow=1,hAlign='LEFT')
         result.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#d8ecdf')),('VALIGN',(0,0),(-1,-1),'TOP'),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f3f7f5')]),('LINEBELOW',(0,0),(-1,0),.5,colors.HexColor('#235c50')),('LEFTPADDING',(0,0),(-1,-1),5),('RIGHTPADDING',(0,0),(-1,-1),5),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6)]));return result
     wells=table(table_rows,[32,167,43,43,57,57,48,84,45,45,59])
     for r,row in enumerate(data['rows'],1):
@@ -168,5 +191,7 @@ def export_bytes(plate,format,layout=None):
     with ZipFile(output,'w',ZIP_DEFLATED) as archive:
         archive.writestr('wells.csv',csv_bytes(HEADERS,[row['values'] for row in data['rows']]))
         archive.writestr('plate-map.png',png)
+        if any(row['part'].get('restriction_map') for row in data['rows']):
+            archive.writestr('restriction-sites.csv', csv_bytes(SITE_HEADERS, site_rows(data)))
         archive.writestr('Readme.txt',plate_title(data)+'\n'+CAPTION+'\n'+NOTE+'\n'+f"Layout: {data['format']} wells\n")
     return output.getvalue()

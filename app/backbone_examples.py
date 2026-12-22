@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import database as store
+from . import database as store, restrictions
 from .exports import parse_sequence_file
 
 
@@ -80,5 +80,6 @@ def seed_backbone_examples() -> list[int]:
             recipe.pop('legacy_example', None)
             recipe.update(markers)
             db.execute('UPDATE plasmids SET recipe=? WHERE id=?', (json.dumps(recipe), saved['id']))
+            restrictions.cache(db, record['sequence'], True)
             ids.append(saved['id'])
     return ids

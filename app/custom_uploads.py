@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from . import database as store
+from . import database as store, restrictions
 from .exports import parse_sequence_file
 from .imports import dna
 
@@ -113,6 +113,7 @@ def upload(payload:CustomBatch):
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(row['name'],row['plate_id'],row['well'],row['location'],row['sequence'],row['construct_sequence'],
                     row['stock_ng_ul'],int(row['stock_ng_ul'] is not None),0,basis,row['stock_ng_ul'],basis,metadata,source_id)).lastrowid)
                 if row['plate_id'] and row['well']:db.execute('INSERT OR IGNORE INTO plates(plate_id) VALUES(?)',(row['plate_id'],))
+                restrictions.cache_fragment(db, row['sequence'], row['construct_sequence'])
                 count+=1
             result={'count':count,'unchanged':len(ids)-count,'ids':ids,'names':[row['name'] for row in prepared]}
             db.execute('INSERT INTO custom_import_results(digest,result) VALUES(?,?)',(digest,json.dumps(result)))

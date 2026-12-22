@@ -91,6 +91,22 @@ class CollaborationTests(unittest.TestCase):
             self.assertEqual(self.admin.get(url,headers={'X-Junction-View-As':str(self.sam_id)}).status_code,404)
         self.assertEqual(self.alex.get('/api/workspace').json(),original)
 
+    def test_release_highlights_exclude_legacy_reminder(self):
+        reminder = "Read release notes in Messages under System. Dismissing this banner marks the update as read."
+        self.assertNotIn(reminder, messages.RELEASE_NOTES)
+        notes = ['First change', reminder, 'Second change']
+        with store.connection() as db:
+            db.execute('UPDATE release_posts SET notes=? WHERE version=?',
+                       (json.dumps(notes), messages.VERSION))
+        banner = self.sam.get('/api/messages/unread').json()['release']
+        history = self.sam.get('/api/messages/thread/0').json()['items']
+        self.assertEqual(banner['notes'], ['First change', 'Second change'])
+        self.assertEqual(history[0]['notes'], banner['notes'])
+        with store.connection() as db:
+            original = db.execute('SELECT notes FROM release_posts WHERE version=?',
+                                  (messages.VERSION,)).fetchone()[0]
+        self.assertEqual(json.loads(original), notes)
+
     def test_release_banner_and_system_history_share_account_receipt(self):
         inbox = '/api/messages/unread'
         system = '/api/messages/thread/0'

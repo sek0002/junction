@@ -177,3 +177,14 @@ test('excluded A/T deletions stay visible with an explicit percentage annotation
  assert.ok(D.hoverHtml(model,'change',0).includes('Excluded from adjusted percentages'));
  assert.ok(D.hoverHtml(model,'change',0).includes('Included in true percentages'));
 });
+
+test('display preferences apply to both tracks and imported site features',()=>{
+  const sequence='GGTCTCATAAAAGGGGCGTCTCAAAAAAAAAA';
+  const model=D.build({aligned_reference:sequence,aligned_query:sequence,
+    features:[{type:'misc_binding',label:'EcoRI',start:0,end:6},{type:'gene',label:'Keep',start:0,end:10}]},
+    name=>name==='BsmBI');
+  for(const sites of [model.refSites,model.querySites]){
+    assert.deepEqual(sites.map(s=>[s.enzyme,s.index]),[['BsmBI',0]]);
+  }
+  assert.deepEqual(model.features.map(f=>f.label),['Keep','BsmBI']);
+});

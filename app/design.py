@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
-from . import database as store
+from . import database as store, restrictions
 from .design_engine import MAX_VARIANT_COMBINATIONS, TYPE_II, design
 from .design_overhangs import overhang_report
 from .design_example import example_features
@@ -164,7 +164,15 @@ def preview_design(payload, generate=True):
 
 @router.post('/preview')
 def preview(payload: DesignRequest, generate: bool = False):
-    return preview_design(payload, generate)
+    result = preview_design(payload, generate)
+    with store.connection() as db:
+        for entry in result['entries']:
+            if entry.get('oriented_sequence'):
+                entry['restriction_map'] = restrictions.restriction_map(entry['oriented_sequence'], db=db)
+    product = result.get('assembly')
+    if product and product.get('sequence'):
+        product['restriction_map'] = restrictions.restriction_map(product['sequence'], product['circular'])
+    return result
 
 
 @router.post('/export')

@@ -8,7 +8,7 @@ import json
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from . import database as store
+from . import database as store, restrictions
 from .version import VERSION
 
 SPECIES = {'homo-sapiens': 'Human', 'mus-musculus': 'Mouse'}
@@ -87,6 +87,7 @@ def promote(db, donor, name):
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
         (name, '', '', '', sequence, construct, None, 0, 0, 'unknown', None, 'unknown',
          json.dumps(metadata, ensure_ascii=False), source_id)).lastrowid
+    restrictions.cache_fragment(db, sequence, construct)
     return {'id': identifier, 'created': True, 'name': name, 'sequence': sequence,
             'construct_sequence': construct}
 

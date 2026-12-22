@@ -379,3 +379,21 @@ dialog::backdrop{background:rgb(12 26 23 / .48);backdrop-filter:blur(3px)}
 .coding-frame-grid > div { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 #compare-translation-panel { padding-top: 10px; }
 #compare-translation-panel td small { display: block; color: var(--muted); font-size: 10px; }
+
+dialog.enzyme-picker{width:min(510px,94vw);max-height:90dvh;padding:22px;border:1px solid var(--line);border-radius:var(--radius);color:var(--ink);background:var(--surface,#fff);box-shadow:0 20px 72px #142d2933}
+.enzyme-picker::backdrop{background:#112d284d}
+.enzyme-picker h2{font-size:19px;margin:0}
+.enzyme-picker p{color:var(--muted);margin:6px 0 16px;font-size:13px}
+.enzyme-tools,.enzyme-summary,.enzyme-picker footer{display:flex;gap:10px;align-items:center}
+.enzyme-tools input,.enzyme-tools select{padding:9px;min-width:0;border:1px solid var(--line);border-radius:8px;font-size:14px}
+.enzyme-tools input{flex:1}
+.enzyme-tools select{width:42%}
+.enzyme-summary{justify-content:space-between;font-size:13px;margin:10px 0}
+.enzyme-list{height:clamp(130px,39dvh,360px);overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--line);padding:5px 0;font-size:14px}
+.enzyme-list label{display:flex;flex-direction:row;align-items:center;gap:10px;min-height:38px;padding:6px 10px;cursor:pointer;border-radius:6px;font-size:14px;font-weight:500;color:var(--ink)}
+.enzyme-list label:has(:checked),.enzyme-list label:hover{background:var(--green-light)}
+.enzyme-list input{accent-color:var(--green);height:16px;width:16px;margin:0}
+.enzyme-list small{margin-left:auto;color:var(--muted)}
+.enzyme-picker [role=alert]{color:var(--red)}
+.enzyme-picker footer{justify-content:flex-end;margin-top:14px}
+[data-enzyme-picker]{white-space:nowrap;font-size:13px}

@@ -336,7 +336,19 @@ The plasmid viewer keeps short labels visible, spaces crowded labels into separa
 
 Label-layout checks: `node --test tests/test_map_layout.cjs`.
 
-In the map viewer and Design preview, **Enzyme** lists every enzyme reported for the displayed record, with its site count. **Single cutters** lists enzymes with exactly one detected site and **Double cutters** lists those with exactly two. Choose **All cutters** to reset the filter, or **Hide sites** to clear the markers. Common enzyme names appear first. The picker includes explicitly named site annotations from the record alongside the four preset detections. An annotation at the same start as a matching detection counts once. Unannotated sequences still use the four preset detections. The combined BsmBI + BsaI option appears only when both match the filter. These display filters leave the underlying record unchanged. Markers identify recognition-site starts (1-based), rather than phosphodiester cleavage positions. Hover or focus shows motif, strand, and the enzyme’s site count; click highlights the recognition sequence. Circular-origin-spanning sites retain wrapped coordinates and highlight either portion when viewed. Counts reflect the displayed assembled or stored sequence, including retained nested sites.
+### Restriction maps
+
+Junction scans the Biopython `Bio.Restriction.AllEnzymes` catalogue on first startup for existing inventory and on import for new DNA. It shares results only for identical DNA and topology and refreshes them when the Biopython version changes. Fragments and their distinct physical constructs use `linear=True`. Circular plasmids, including backbones, use `linear=False`. Plasmid topology edits switch the map immediately. Comparison queries use the topology shown by Compare. Existing Golden Gate checks remain independent.
+
+Junction retains enzymes with **one, two or three distinct predicted cuts** on each sequence. It excludes unknown cleavage patterns, zero cutters and enzymes with four or more cuts. A single recognition motif can yield two cuts. Imported features and Golden Gate validation remain independent of this filter.
+
+Open **Choose enzymes** on the Fragments tab, on a sequence map, or in a fragment’s **Sequence** dialog. Search for an enzyme by name and check as many as you like. Changing the search keeps your checks. **Selected only** shows your entire list. On a sequence, narrow the list to enzymes detected there or to single, double or triple cutters. A dash indicates no eligible cuts on the current sequence.
+
+Click **Save selection** to use this list across maps, fragments, constructs and annotation exports for your account. An empty list hides all restriction annotations. Previously named map and fragment choices are combined until you save a new list. Changing workbenches or opening a sequence that lacks a selected enzyme leaves your list intact. Click a map marker for cut positions. Assembly settings, adapter specifications and validation warnings stay independent of the annotation list.
+
+The record detail API returns `restriction_map` and, for a distinct construct, `construct_restriction_map`. Each enzyme has a motif, size, signed 1-based recognition starts (negative for the reverse strand) and 1-based first bases after cuts on the supplied strand. Sequence predictions do not account for methylation or reaction conditions.
+
+GenBank exports include labelled `misc_binding` features with cut positions and joined locations for sites crossing the origin. Re-import regenerates these derived features and preserves user annotations. Design tables and raw plate CSV files include cut counts. Comparison workbooks include positions for new queries. FASTA remains sequence-only.
 
 On the Fragments tab, **Apply rules** opens a custom rule editor for the checked rows only. Applying recalculates and persists stock and resuspension from the current yield and physical DNA length, preserving the yield lock and original uploaded yield. Each selected row retains its applied rules; other rows and the global Rules editor are unchanged. If any selected row is infeasible or unavailable, no rows in the batch change. Pending autosaves finish before applying. These concentrations are labelled as unmeasured plans and can be used by the reaction planner’s saved-stock mode. **Set Default** clears the selected custom plans and restores original yields and current global default calculations. Under fragment names, enzyme flags show all detected BsaI, BsmBI, BbsI and HindIII sites regardless of the selected digestion enzyme; absent enzymes are omitted. Stock warnings and save state appear with quantities/actions.
 
@@ -449,7 +461,7 @@ new dependency is used.
 
 Use **Export** in the plate viewer for PDF, Excel or CSV. PDF and Excel include
 an image of the displayed 96/384-well layout and the full plate identifier.
-CSV downloads a ZIP containing `wells.csv`, the plate map PNG and
+CSV downloads a ZIP containing `wells.csv`, `restriction-sites.csv`, the plate map PNG and
 a calculation note. Every occupied well is listed, including labelled archived
 wells. The separate raw plate CSV download remains available in Uploads.
 
@@ -458,8 +470,8 @@ planned) and calculate transfer volumes for **0.05 pmol per fragment**, a 1:1
 ratio to a 0.05 pmol backbone. Mass uses the full physical construct length
 including adapters. Missing values remain blank; transfers outside 1–5 µL,
 insufficient yield and palindromic overhangs are flagged. The well table keeps
-detected enzymes and terminal overhangs; detailed site-location tables are not
-included. Exports never change inventory.
+detected assembly enzymes and terminal overhangs. Excel and the CSV ZIP include
+separate tables of recognition starts and cuts by well, fragment and construct. Exports never change inventory.
 
 ## Assembly tables and build settings
 

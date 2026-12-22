@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
 
-from . import database as store
+from . import database as store, restrictions
 
 
 def dna(value):
@@ -190,6 +190,7 @@ def import_plate(content, filename, preview=False, rules=None, precalculated=Fal
             keys = list(r)+['source_id']
             result = db.execute(f'INSERT OR IGNORE INTO fragments({",".join(keys)}) VALUES({",".join("?" for _ in keys)})', [r[k] for k in r]+[source_id])
             changed += result.rowcount
+            restrictions.cache_fragment(db, r['sequence'], r['construct_sequence'])
             if not result.rowcount and precalculated:
                 fields=['yield_ng','default_yield_ng','stock_ng_ul','resuspension_ul','concentration_basis','default_stock_ng_ul','default_resuspension_ul','default_concentration_basis','stock_saved']
                 db.execute('UPDATE fragments SET '+','.join(key+'=?' for key in fields)+',stock_rules=NULL,source_id=? WHERE plate_id=? AND well=?',

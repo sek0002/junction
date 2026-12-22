@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import database as store
+from . import database as store, restrictions
 from .auth import user_id
 from .comparison_metrics import refresh_comparison_percentages
 from .coding_analysis import refresh_coding_results
@@ -19,6 +19,40 @@ WORKSHEET_KEYS = {
     'design': {'design'}, 'compare': {'compareView'}, 'mrna': {'mrna'},
 }
 SHELL_KEYS = {'workbench_id', 'worksheet_ids', 'plasmidViews', 'uploadRuleOverrides', 'plannerOverrides'}
+
+
+class RestrictionSelection(BaseModel):
+    names: list[str] = Field(max_length=2048)
+
+
+@router.put('/api/workspace/restriction-selection')
+def save_restriction_selection(payload: RestrictionSelection):
+    if not restrictions.CATALOG:
+        raise HTTPException(503, 'Enzyme catalogue is unavailable.')
+    names = sorted(set(payload.names))
+    if not set(names).issubset(restrictions.CATALOG.values()):
+        raise HTTPException(422, 'Unknown restriction enzyme.')
+    with store.connection() as db:
+        db.execute("""INSERT INTO user_enzyme_selection(user_id,names)
+            VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET names=excluded.names""",
+            (user_id(), json.dumps(names)))
+    return {'names': names}
+
+
+class EnzymePreference(BaseModel):
+    cuts: Literal['all', '1', '2', '3']
+    enzyme: str = Field(max_length=64, pattern=r'^(?:[A-Za-z][A-Za-z0-9_-]*|BsmBI \+ BsaI)$')
+
+
+@router.put('/api/workspace/enzyme-preferences/{viewer}')
+def save_enzyme_preference(viewer: Literal['map', 'fragment'], payload: EnzymePreference):
+    """Save a display choice for the signed-in account, independent of shared workbenches."""
+    with store.connection() as db:
+        db.execute('''INSERT INTO user_enzyme_preferences(user_id,viewer,cuts,enzyme)
+            VALUES(?,?,?,?) ON CONFLICT(user_id,viewer) DO UPDATE SET
+            cuts=excluded.cuts,enzyme=excluded.enzyme''',
+            (user_id(), viewer, payload.cuts, payload.enzyme))
+    return {'saved': True}
 
 
 class Workspace(BaseModel):
@@ -37,6 +71,14 @@ def projected_workspace(db,keys,*,shell=False):
                    ' FROM user_workspaces WHERE user_id=?',(user_id(),)).fetchone()
     result={'context_version':row['context_version'] if row else 0,
             'data':{key:json.loads(row[key]) for key in keys if row and row[key]!='null'}}
+    if shell:
+        result['restriction_selection'] = sorted(restrictions.selection_for(db, user_id()))
+        result['restriction_catalog'] = sorted(restrictions.CATALOG.values(), key=str.lower)
+        result['enzyme_preferences'] = {
+            pref['viewer']: {'cuts': pref['cuts'], 'enzyme': pref['enzyme']}
+            for pref in db.execute('SELECT viewer,cuts,enzyme FROM user_enzyme_preferences WHERE user_id=?',
+                                   (user_id(),))
+        }
     if shell and row:
         result.update(enzyme=row['enzyme'],assembly_name=row['assembly_name'])
     return result
