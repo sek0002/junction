@@ -105,7 +105,23 @@ class InventoryRestrictionTests(unittest.TestCase):
         fragment = self.client.get('/api/fragments/'+str(result.json()['ids'][0])).json()
         self.assertEqual(fragment['restriction_map'], changed)
 
+    def test_imported_sites_cannot_bypass_selection_or_hide_genes(self):
+        with store.connection() as db:
+            import json
+            features = [
+                dict(type='misc_binding', label='BamHI site', start=0, end=6),
+                dict(type='restriction_site', label='EcoRI', start=6, end=12),
+                dict(type='gene', label='BamHI', start=0, end=14)]
+            pid = db.execute("INSERT INTO plasmids(name,sequence,circular,features) VALUES(?,?,?,?)",
+                             ('test','GGATCCGAATTCAAAAA',1,json.dumps(features))).lastrowid
+        self.client.put('/api/workspace/restriction-selection', json={'names':['EcoRI']})
+        gb = self.client.get(f'/api/plasmids/{pid}/genbank').content
+        self.assertNotIn(b'BamHI site', gb)
+        self.assertIn(b'/label="BamHI"', gb)
+        self.assertEqual(gb.count(b'/label="EcoRI"'), 1)
+
     def test_plate_exports_keep_construct_separate(self):
+        self.assertEqual(self.client.put('/api/workspace/restriction-selection', json={'names':['EcoRI']}).status_code, 200)
         content = b'Name,Plate ID,Well,Sequence,Construct sequence\nPart,Test,A1,AAAAAA,GAATTCAAAAAA\n'
         import_plate(content, 'test.csv')
         with store.connection() as db:
@@ -124,6 +140,7 @@ class InventoryRestrictionTests(unittest.TestCase):
         url = '/api/plates/well-list?plate_id=Test&format='
         with ZipFile(io.BytesIO(self.client.get(url+'csv').content)) as archive:
             rows = list(csv.reader(io.StringIO(archive.read('restriction-sites.csv').decode('utf-8-sig'))))
+        self.assertEqual([r[4] for r in rows[1:]], ['EcoRI'])
         self.assertIn(['Test','A1','Part','Construct','EcoRI','1','GAATTC','1','','2'], rows)
         book = load_workbook(io.BytesIO(self.client.get(url+'xlsx').content))
         self.assertIn(('Test','A1','Part','Construct','EcoRI',1,'GAATTC','1',None,'2'),

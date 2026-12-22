@@ -435,22 +435,29 @@ def export_plate_map(plate_id:str):
 
 @app.get('/api/plates/detail')
 def plate_map_details(plate_id:str):
+    return _plate_details(plate_id)
+
+
+def _plate_details(plate_id, *, exporting=False):
     record=plate_record(plate_id);parts=store.plate_fragments(plate_id)
     planned={p['id']:p for p in inventory_records(parts)}
     rows=[{k:v for k,v in part.items() if k not in ('sequence','construct_sequence')} |
         {'inventory':planned[part['id']]} | fragment_site_info(part['sequence'],part['construct_sequence'])
         for part in parts]
+    with store.connection() as db:
+        for row, part in zip(rows, parts):
+            if exporting:
+                row.update(restrictions.fragment_maps(db, part))
+                mapping = row['restriction_map']
+            else:
+                mapping = restrictions.restriction_map(part['sequence'], db=db)
+            row['selected_cutters'] = [name for name, _ in restrictions.selected_items(mapping)]
     return record | {'fragments':rows,'display_id':plate_aliases(p['plate_id'] for p in store.plate_records(include_archived=True))[plate_id]}
 
 
 @app.get('/api/plates/well-list')
 def export_plate_well_list(plate_id:str,format:Literal['pdf','csv','xlsx']='pdf',layout:Literal['auto','96','384']='auto'):
-    plate=plate_map_details(plate_id)
-    if format in ('csv', 'xlsx'):
-        with store.connection() as db:
-            parts = {p['id']:p for p in store.plate_fragments(plate_id)}
-            for row in plate['fragments']:
-                row.update(restrictions.fragment_maps(db, parts[row['id']]))
+    plate=_plate_details(plate_id, exporting=True)
     chosen=plate['format'] if layout=='auto' else int(layout)
     if chosen<plate['format']:raise HTTPException(422,'The selected layout cannot contain all occupied wells.')
     safe=''.join(c if c.isalnum() or c in '-_' else '_' for c in plate['display_id'])[:100] or 'Plate'

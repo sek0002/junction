@@ -1,7 +1,9 @@
 """Topology-aware restriction maps, independent of Golden Gate validation."""
+from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
 import json
+import re
 from threading import Lock
 import zlib
 
@@ -112,11 +114,50 @@ def fragment_maps(db, part):
 
 
 GENERATED = 'Junction Bio.Restriction'
+CATALOG = {str(e).lower(): str(e) for e in (AllEnzymes or ()) if not e.is_unknown()}
+export_selection = ContextVar('export_selection', default=None)
+
+
+def selection_for(db, user_id):
+    row = db.execute('SELECT names FROM user_enzyme_selection WHERE user_id=?', (user_id,)).fetchone()
+    if row:
+        return frozenset(json.loads(row[0])).intersection(CATALOG.values())
+    # Before the first explicit save, retain named choices from both old viewers.
+    rows = db.execute('SELECT enzyme FROM user_enzyme_preferences WHERE user_id=?', (user_id,))
+    return frozenset(CATALOG[name.lower()] for row in rows for name in row[0].split(' + ') if name.lower() in CATALOG)
+
+
+def selected_items(mapping):
+    resolve = export_selection.get()
+    selected = resolve() if resolve else None
+    for name, entry in (mapping or {}).get('enzymes', {}).items():
+        if (selected is None or name in selected) and 1 <= len(entry.get('cuts') or []) <= 3:
+            yield name, entry
+
+
+def export_features(features):
+    """Replace imported enzyme annotations with selected, rescanned sites."""
+    if export_selection.get() is None:
+        yield from features
+        return
+    for feature in features:
+        kind = str(feature.get('type', '')).lower()
+        if kind in ('restriction_site', 'restriction site'):
+            continue
+        if kind in ('misc_feature', 'misc_binding', 'protein_bind'):
+            tags = feature.get('qualifiers') or {}
+            if feature.get('enzyme') or tags.get('enzyme'):
+                continue
+            bound = tags.get('bound_moiety') or []
+            label = (bound[0] if isinstance(bound, list) and bound else bound) or feature.get('label')
+            if re.sub(r'\s+(?:(?:recognition|restriction|cut) )?site$', '', str(label).strip().lower()) in CATALOG:
+                continue
+        yield feature
 
 
 def genbank_sites(mapping, length):
     """Keep origin joins intact and preserve the orientation of each site."""
-    for name, data in mapping['enzymes'].items():
+    for name, data in selected_items(mapping):
         cuts = ', '.join(map(str, data['cuts']))
         notes = [f"{GENERATED} {mapping['biopython']} {data['motif']}",
                  f"First bases after cuts (1-based) {cuts}"]
@@ -133,17 +174,14 @@ def genbank_sites(mapping, length):
 
 
 def summary(mapping):
-    return ', '.join(f"{name} ({len(data['cuts'])})" for name, data in
-                     (mapping or {}).get('enzymes', {}).items())
+    return ', '.join(f"{name} ({len(data['cuts'])})" for name, data in selected_items(mapping))
 
 
 def restriction_rows(mapping):
     """Group positions by enzyme and strand for tabular interchange."""
-    for name, data in (mapping or {}).get('enzymes', {}).items():
+    for name, data in selected_items(mapping):
         starts = data['starts']
         cuts = data['cuts']
-        if not cuts or len(cuts) > 3:
-            continue
         yield [name, len(cuts), data['motif'], ', '.join(str(p) for p in starts if p > 0),
                ', '.join(str(-p) for p in starts if p < 0), ', '.join(map(str, cuts))]
 

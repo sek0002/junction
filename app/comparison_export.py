@@ -39,7 +39,7 @@ def comparison_workbook(records,scope):
         raise ValueError('Select fewer files; this export exceeds 100,000 detail rows.')
     wb=Workbook();results=wb.active;results.title='Results'
     results.append(['File','Record','Query bp','Topology','Closest match','Source','Reference bp','True identity %','Adjusted identity %','100% match',
-                    'Strand','Query rotation','Substituted bp','Inserted bp','Deleted bp','Fragments','Exact fragments','Enzymes','Aliases','Status',
+                    'Strand','Query rotation','Substituted bp','Inserted bp','Deleted bp','Fragments','Exact fragments','Assembly modes','Aliases','Status',
                     'True reference coverage %','Adjusted reference coverage %','True query coverage %','Adjusted query coverage %','Aligned bp','Excluded A/T deletion bp','Adjustment rule','Match type','Coding regions','Coding effects','Synonymous substitutions','Frameshift regions'])
     fragments=wb.create_sheet('Fragments');fragments.append(['File','Record','Reference','Fragment','Plate','Well','Representation','Query positions (1-based)','Strand','True identity %','Adjusted identity %','True coverage %','Adjusted coverage %','100% match','Status','Excluded A/T deletion bp','Adjustment rule','Match type'])
     changes=wb.create_sheet('Differences');changes.append(['File','Record','Reference','Type','Reference positions (1-based)','Original query positions (1-based)','Reference bases','Query bases','Excluded from adjusted percentages','Coding effects'])

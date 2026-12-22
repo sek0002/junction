@@ -1,6 +1,7 @@
 /* Both sequence rows share reference coordinates. Original upload coordinates
    remain available in hover details after query orientation and rotation. */
 (function(root){
+  const plasmidFeatures=typeof module==='object'&&module.exports?require('./plasmid-features.js'):root.PlasmidFeatures;
   const codingViewer=typeof module==='object'&&module.exports?require('./coding-viewer.js'):root.CodingViewer;
   const escape=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
@@ -37,7 +38,7 @@
     while(remaining>0){const size=Math.min(remaining,queryLength-at);parts.push(orientation==='-'?[queryLength-at-size,queryLength-at]:[at,at+size]);remaining-=size;at=0;}
     return parts;
   }
-  function build(match){
+  function build(match,selected){
     const reference=String(match.aligned_reference||match.sequence||''),query=String(match.aligned_query||(match.exact?reference:''));
     if(reference.length!==query.length||!reference.length)throw Error('Aligned sequences are unavailable.');
     const refBefore=new Int32Array(reference.length+1),queryBefore=new Int32Array(reference.length+1),referenceColumns=[],queryColumns=[];const changes=[];
@@ -62,8 +63,16 @@
       change.excluded_from_adjusted_percentages=change.type==='deletion'&&excludedSpans.has(change.reference_start+':'+change.reference_end);
       change.coding_effects=codingByChange.get(codingKey(change))||[];
     }
-    const circular=match.circular!==false,refSites=restrictionSites(reference.replace(/-/g,''),circular),querySites=restrictionSites(query.replace(/-/g,''),circular);
-    const features=(match.features||[]).filter(f=>f.type!=='source'&&Number.isFinite(f.start)&&Number.isFinite(f.end)&&f.end>f.start);
+    const circular=match.circular!==false;
+    function displayed(sequence){
+      const sites=restrictionSites(sequence.replace(/-/g,''),circular);
+      if(!selected)return sites;
+      const counts=new Map();
+      for(const {enzyme} of sites)counts.set(enzyme,(counts.get(enzyme)||0)+1);
+      return sites.filter(s=>selected(s.enzyme)&&counts.get(s.enzyme)<=3).map((site,index)=>({...site,index}));
+    }
+    const refSites=displayed(reference),querySites=displayed(query);
+    const features=(match.features||[]).filter(f=>(!selected||(!enzymeFor(f)&&!plasmidFeatures.siteName(f)))&&f.type!=='source'&&Number.isFinite(f.start)&&Number.isFinite(f.end)&&f.end>f.start);
     for(const site of refSites)if(!features.some(f=>enzymeFor(f)===site.enzyme&&f.start===site.start))features.push({...site,type:'restriction_site',label:site.enzyme,autoRestriction:true,_siteSide:'reference',_siteIndex:site.index});
     const model={reference,query,refBefore,queryBefore,referenceColumns,queryColumns,changes,referenceLength:refBefore[reference.length],queryLength:n,columns:reference.length,rotation,orientation,circular,features,refSites,querySites};
     for(const site of refSites)site.shared=querySites.some(q=>q.enzyme===site.enzyme&&q.strand===site.strand&&refBefore[queryColumns[q.start]]===site.start);

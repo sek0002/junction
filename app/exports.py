@@ -114,7 +114,7 @@ def genbank_bytes(
         lines.extend([f"     source          1..{len(seq)}", '                     /organism="synthetic DNA construct"', '                     /mol_type="other DNA"'])
     mapping = restriction_map or restrictions.restriction_map(seq, circular)
     sites = restrictions.genbank_sites(mapping, len(seq)) if mapping else ()
-    for feature in chain(features or [], sites):
+    for feature in chain(restrictions.export_features(features or []), sites):
         feature_type = re.sub(r"[^A-Za-z0-9_'*-]", "_", str(feature.get("type") or "misc_feature"))[:15]
         location = _feature_location(feature, len(seq))
         # Location wrapping is at commas so a round trip rejoins it exactly.
@@ -764,8 +764,8 @@ def make_workbook(
             notes.append('Nested cassette(s): '+', '.join(('Separate first' if g['mode']=='separate' else 'Together')+' / '+g['cassette']['enzyme'] for g in nested))
         target_seq = digest.get("target", "")
         if target_seq:
-            retained = restriction_sites(digest.get("sequence") or target_seq)
-            counts = {name: sum(site["enzyme"] == name for site in retained) for name in ("BsmBI", "BsaI", "BbsI", "HindIII")}
+            retained = restrictions.restriction_map(digest.get("sequence") or target_seq)
+            counts = {name: len(entry["cuts"]) for name, entry in restrictions.selected_items(retained)}
             additional = [f"{name}: {count}" for name, count in counts.items() if count and name != enzyme]
             if additional:
                 notes.append("Retained sites — " + "; ".join(additional))

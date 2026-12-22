@@ -49,7 +49,7 @@ def snapshot(plate, layout=None):
         basis=('Saved' if inv['saved'] else 'Planned (unmeasured)')
         if inv['saved'] and 'unmeasured' in (inv.get('concentration_basis') or '').lower():basis='Saved plan (unmeasured)'
         values=[result['display_id'],part['well'],part['name'],part['length'],length,inv['resuspension_ul'],stock,use,
-                ', '.join(part['detected_enzymes']),left,right,basis,'Archived' if archived else 'Active',
+                ', '.join(part.get('selected_cutters', part['detected_enzymes'])),left,right,basis,'Archived' if archived else 'Active',
                 '; '.join(warnings),PMOL,'1:1']
         result['rows'].append({'values':values,'part':part,'archived':archived,'warnings':warnings})
     return result
@@ -167,7 +167,7 @@ def pdf_bytes(data,png):
         vals=row['values'];values=[vals[c] for c in columns];values[1]+= ' [Archived]' if row['archived'] else '';values[10]='Saved plan' if 'Saved plan' in values[10] else 'Planned' if 'Planned' in values[10] else values[10]
         table_rows.append([paragraph(f'{v:.2f}' if isinstance(v,float) else '—' if v is None else v) for v in values])
     def table(rows,widths):
-        result=LongTable(rows,colWidths=widths,repeatRows=1,hAlign='LEFT')
+        result=LongTable(rows,colWidths=widths,repeatRows=1,splitInRow=1,hAlign='LEFT')
         result.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#d8ecdf')),('VALIGN',(0,0),(-1,-1),'TOP'),('ROWBACKGROUNDS',(0,1),(-1,-1),[colors.white,colors.HexColor('#f3f7f5')]),('LINEBELOW',(0,0),(-1,0),.5,colors.HexColor('#235c50')),('LEFTPADDING',(0,0),(-1,-1),5),('RIGHTPADDING',(0,0),(-1,-1),5),('TOPPADDING',(0,0),(-1,-1),6),('BOTTOMPADDING',(0,0),(-1,-1),6)]));return result
     wells=table(table_rows,[32,167,43,43,57,57,48,84,45,45,59])
     for r,row in enumerate(data['rows'],1):

@@ -44,6 +44,40 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.bob.get('/api/workspace').json()['data'],bob)
         self.assertEqual(self.admin.get('/api/workspace').json()['data'],{})
 
+    def test_selected_enzymes_are_private_and_filter_downloads(self):
+        url = '/api/workspace/restriction-selection'
+        def names(client):
+            return client.get('/api/workspace?scope=shell').json()['restriction_selection']
+        with store.connection() as db:
+            db.execute("UPDATE fragments SET sequence='AAAAAGAATTCAAAAGGATCCAAAAAAGCTTAAAAA' WHERE id=?", (self.fragment_id,))
+        path = f'/api/fragments/{self.fragment_id}/genbank'
+        self.assertEqual(names(self.alice), [])
+        self.assertNotIn(b'/bound_moiety=', self.alice.get(path).content)
+        self.alice.put('/api/workspace/enzyme-preferences/map', json={'enzyme':'BsmBI + BsaI','cuts':'all'})
+        self.assertEqual(names(self.alice), ['BsaI','BsmBI'])
+        saved = self.alice.put(url, json={'names':['EcoRI','BamHI','EcoRI']})
+        self.assertEqual(saved.json(), {'names':['BamHI','EcoRI']})
+        self.assertEqual(self.alice.put(url, json={'names':['invalid']}).status_code, 422)
+        self.assertEqual(self.admin.put(url, json={'names':[]},
+            headers={'X-Junction-View-As':str(self.alice_info['id'])}).status_code, 403)
+        self.alice.post('/api/auth/logout')
+        store.initialize()
+        self.alice.post('/api/auth/login',json={'username':'alice','pin':'654321'})
+        self.assertEqual(names(self.alice), ['BamHI','EcoRI'])
+        self.assertEqual(names(self.bob), [])
+        self.assertEqual(self.bob.put(url, json={'names':['HindIII']}).status_code, 200)
+        alice = self.alice.get(path).content
+        bob = self.bob.get(path).content
+        for name in (b'EcoRI', b'BamHI'):
+            self.assertIn(name, alice)
+            self.assertNotIn(name, bob)
+        self.assertNotIn(b'HindIII', alice)
+        self.assertIn(b'HindIII', bob)
+        self.assertEqual(self.alice.put(url, json={'names':[]}).status_code, 200)
+        self.assertEqual(names(self.alice), [])
+        self.assertNotIn(b'/bound_moiety=', self.alice.get(path).content)
+        self.assertEqual(names(self.bob), ['HindIII'])
+
     def test_enzyme_preferences_follow_account_across_sessions_outside_workspace(self):
         url='/api/workspace/enzyme-preferences/'
         def preferences(client):

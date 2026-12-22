@@ -1054,22 +1054,12 @@ function renderAssemblyFeedback(r){
   updateFragmentChecks(r);
   $('download-gb').disabled=!valid;$('save-assembly').disabled=!valid;$('save-backbone').disabled=!valid||!r.backbone_template?.eligible;$('save-backbone').title=r.backbone_template?.eligible?'Save backbone · '+r.backbone_template.enzymes.join(' / '):'Requires a circular assembly with a usable Golden Gate cassette';
 }
-// Accounts keep their own viewer choices across workbench changes. Only explicit
-// selections write preferences, so a missing enzyme never replaces a saved one.
-const enzymePreferences={};
-let enzymeWrite=Promise.resolve();
-function rememberEnzyme(viewer,cuts,enzyme){
-  if(window.JunctionAccount?.viewing)return;
-  const choice={cuts:cuts||'all',enzyme:enzyme||'all'};
-  enzymePreferences[viewer]=choice;
-  enzymeWrite=enzymeWrite.then(()=>api('/api/workspace/enzyme-preferences/'+viewer,{
-    ...jsonBody(choice),method:'PUT',keepalive:true
-  })).catch(error=>toast('Enzyme preference not saved · '+error.message));
-}
-function renderResult(filters={}){
-  mapSites=createSitePicker(PlasmidFeatures.previewAnnotations(state.result),$('map-cutter-filter'),$('map-site-filter'),()=>{
-    renderMap();renderSequence();
-  },filters.cuts?filters:enzymePreferences.map,(cuts,enzyme)=>rememberEnzyme('map',cuts,enzyme));
+function renderResult(){
+  const annotations=PlasmidFeatures.previewAnnotations(state.result);
+  mapSites=()=>EnzymePicker.visibleSites(annotations);
+  EnzymePicker.bind($('map-enzymes'),EnzymePicker.countsFor(annotations),()=>{
+    if(state.result){renderMap();renderViewerAnnotations();renderSequence();}
+  });
   const r=state.result;$('viewer-name').readOnly=!!r.viewerReadOnly||!!r.viewerPlasmidId&&!!window.JunctionAccount&&!window.JunctionAccount.allowed('can_edit');if(document.activeElement!==$('viewer-name'))$('viewer-name').value=r.name||'';$('viewer-name-status').textContent='';$('viewer-name').title=r.viewerReadOnly?'Read-only Design preview':'Click to rename';
   $('viewer-download-gb').classList.toggle('hidden',!!r.storedReference&&!r.viewerPlasmidId);
   $('viewer-download-gb').disabled=!r.sequence||!!r.errors?.length;
@@ -1080,7 +1070,7 @@ function renderResult(filters={}){
 function reactionIsReady(r){return !!r?.rows?.length&&r.rows.every(p=>p.feasible===true&&p.volume_ul!==null)&&r.water_ul!==null&&r.water_ul>=0;}
 function renderReaction(r){const ready=(state.assemblyResult?.nested_reactions||[]).every(s=>!s.errors.length&&reactionIsReady(s.reaction))&&r.rows?.length&&r.rows.every(x=>x.feasible===true&&x.volume_ul!==null&&(x.role==='backbone'||(x.volume_ul>=(state.result?.effective_settings?.min_input_volume_ul||settings().min_input_volume_ul)-1e-9&&x.volume_ul<=(state.result?.effective_settings?.max_input_volume_ul||settings().max_input_volume_ul)+1e-9)))&&r.water_ul!==null&&r.water_ul>=0;$('reaction-status').className='badge '+(ready?'':'error');$('reaction-status').textContent=ready?'READY':'CHECK REQUIRED';$('reaction-empty').classList.add('hidden');$('reaction-results').innerHTML=(r.rows||[]).map(x=>`<div class="reaction-line"><span>${esc(x.name)}<small>${esc(x.well||(String(x.id).startsWith('prepared:')?'Prepared parent':x.role==='backbone'?'Backbone':''))} · ${x.feasibility==='default_volume'?'Target: ':''}${fmt(x.target_ng)} ng · ${fmt(x.target_fmol)} fmol</small><small>${x.concentration_ng_ul?inventoryQuantity(x.concentration_ng_ul)+' ng/µL · ':''}${x.feasibility==='default_volume'?'Default 1 µL':x.role==='backbone'||String(x.id).startsWith('prepared:')?'Manual':x.concentration_basis?.includes('Instance')?'Instance':x.concentration_basis?.match(/ASSUMED|PROPOSED|planned/i)?'Planned':'Saved'}</small>${x.warnings?.filter(w=>!w.match(/planning assumption/i)).length?`<small class="reaction-warning">${esc(x.warnings.filter(w=>!w.match(/planning assumption/i)).join(' '))}</small>`:''}</span><strong>${inventoryQuantity(x.volume_ul)} µL</strong></div>`).join('')+`<div class="reaction-line"><span>Master mix + reagents</span><strong>${fmt(r.master_mix_ul)} µL</strong></div><div class="reaction-line"><span>Water</span><strong>${fmt(r.water_ul)} µL</strong></div>`+(r.warnings||[]).map(w=>`<div class="reaction-warning">${esc(w)}</div>`).join('');}
 const colors=Array.from({length:8},(_,i)=>`var(--feature-${i})`);
-function mapFeatures(result=state.result){return(result?.features||[]).filter(f=>f.type!=='source'&&!PlasmidFeatures.namedSite(f,result.sequence.length)&&PlasmidFeatures.segments(f,result.sequence.length).length&&(result.storedReference||f.end-f.start>12));}
+function mapFeatures(result=state.result){return(result?.features||[]).filter(f=>f.type!=='source'&&!PlasmidFeatures.siteName(f)&&PlasmidFeatures.segments(f,result.sequence.length).length&&(result.storedReference||f.end-f.start>12));}
 let mapTooltipFeature=null,mapResizeFrame=null,mapRenderedWidth=0;
 function hideMapTooltip(){
   mapTooltipFeature=null;$('map-tooltip').classList.add('hidden');
@@ -1118,7 +1108,7 @@ function selectMapFeature(feature){
   renderSequence();
 }
 function renderViewerAnnotations(){
-  const features=state.result?.features||[],mapped=mapFeatures(),length=state.result?.sequence.length||0;
+  const features=(state.result?.features||[]).filter(f=>!PlasmidFeatures.siteName(f)),mapped=mapFeatures(),length=state.result?.sequence.length||0;
   $('viewer-annotations').classList.toggle('hidden',!features.length);
   $('viewer-annotation-count').textContent=`Annotations (${features.length})`;
   $('viewer-annotation-rows').innerHTML=features.map((f,i)=>`<tr><td><button class="text-button" data-viewer-annotation="${i}" aria-describedby="map-tooltip">${esc(PlasmidFeatures.name(f))}</button></td><td>${esc(f.type||'Feature')}</td><td>${esc(PlasmidFeatures.location(f,length)||'No local coordinates')}</td></tr>`).join('');
@@ -1147,54 +1137,6 @@ function mapFeatureGroup(index,feature,content,kind='geometry',length=state.resu
 const mapSiteColors={BsaI:'var(--site-bsai)',BsmBI:'var(--site-bsmbi)',BbsI:'var(--site-bbsi)',HindIII:'var(--site-hindiii)'};
 // The picker only reads the current preview's annotations. Keep the original
 // indices so map labels, leaders and tooltips still refer to the same sites.
-function createSitePicker(annotations,cutters,picker,redraw,initial={},onSelect=()=>{}){
-  const sites=[],counts=new Map();
-  (annotations||[]).forEach((site,index)=>{
-    const name=site?.enzyme;
-    if(!name)return;
-    sites.push({...site,index,type:'restriction_site',label:name});
-    counts.set(name,(counts.get(name)||0)+1);
-  });
-  for(const site of sites)site.siteCount=counts.get(site.enzyme);
-  const cutCounts=new Map(sites.map(s=>[s.enzyme,s.cutCount??s.siteCount]));
-  const names=[...counts.keys()].filter(name=>[1,2,3].includes(cutCounts.get(name))).sort(PlasmidFeatures.siteOrder);
-  const groups=new Map([['all',names],...[1,2,3].map(n=>[String(n),names.filter(name=>cutCounts.get(name)===n)])]);
-  const choices=['All cutters','Single cutters','Double cutters','Triple cutters'];
-  cutters.replaceChildren(...[...groups].map(([value,items],i)=>{
-    const option=new Option(choices[i]+' ('+items.length+')',value);
-    option.disabled=value!=='all'&&!items.length;
-    return option;
-  }));
-  cutters.value=groups.get(initial.cuts)?.length?initial.cuts:'all';
-  cutters.disabled=!names.length;
-  const pair='BsmBI + BsaI';
-  function populate(selected){
-    const available=groups.get(cutters.value);
-    const dense=available.reduce((n,name)=>n+counts.get(name),0)>60;
-    const overview=dense?'Overview · first 60 sites':'All detected ('+available.length+')';
-    const options=[new Option(available.length?overview:'No sites detected','all')];
-    if(available.includes('BsmBI')&&available.includes('BsaI'))options.push(new Option(pair,pair));
-    for(const name of available){
-      const n=cutCounts.get(name),unit=counts.get(name)===n?'site':'cut';
-      options.push(new Option(name+' · '+n+' '+unit+(n===1?'':'s'),name));
-    }
-    if(available.length)options.push(new Option('Hide sites','none'));
-    picker.replaceChildren(...options);
-    picker.disabled=!available.length;
-    picker.value=options.some(o=>o.value===selected)?selected:'all';
-  }
-  populate(initial.enzyme);
-  const changed=()=>{onSelect(cutters.value,picker.value);redraw();};
-  cutters.onchange=()=>{populate('all');changed();};
-  picker.onchange=changed;
-  return ()=>{
-    if(picker.value==='none')return [];
-    const selected=picker.value==='all'?groups.get(cutters.value):
-      picker.value===pair?['BsmBI','BsaI']:[picker.value];
-    const visible=new Set(selected);
-    return sites.filter(site=>visible.has(site.enzyme)).slice(0,60);
-  };
-}
 let mapSites=()=>[];
 function mapSiteRange(site,length=state.result.sequence.length){
   return `${site.start+1}–${site.wraps_origin?site.end%length:site.end}${site.wraps_origin?' · across origin':''}`;
@@ -1207,7 +1149,7 @@ function renderMapSiteLegend(sites){
   const counts=new Map();
   for(const site of sites)counts.set(site.enzyme,(counts.get(site.enzyme)||0)+1);
   $('site-list').textContent=counts.size?'Recognition sites: '+[...counts].map(([name,n])=>name+' '+n).join(' · '):'';
-  $('map-site-legend').innerHTML=[...counts].map(([enzyme,count])=>`<span class="map-site-key" style="--site-color:${mapSiteColors[enzyme]||'var(--muted)'}"><i aria-hidden="true"></i>${esc(enzyme)} · ${count} site${count===1?'':'s'}</span>`).join('')||`<span class="muted">${$('map-site-filter').value==='none'?'Sites hidden':'No sites detected'}</span>`;
+  $('map-site-legend').innerHTML=[...counts].map(([enzyme,count])=>`<span class="map-site-key" style="--site-color:${mapSiteColors[enzyme]||'var(--muted)'}"><i aria-hidden="true"></i>${esc(enzyme)} · ${count} site${count===1?'':'s'}</span>`).join('')||`<span class="muted">${EnzymePicker.size?'No selected cutters on this sequence':'No enzymes selected'}</span>`;
 }
 function showMapSiteTooltip(event,node,site){
   const key='site-'+site.index,tooltip=$('map-tooltip');
@@ -1408,13 +1350,10 @@ function restorePlasmidViewer(){
   session.panel.classList.remove('hidden');
   state.result=session.result;state.mapMode=session.mapMode;state.selectedFeature=session.selectedFeature;
   $('sequence-start').value=session.sequenceStart;
-  if(state.result)renderResult(session.filters);
-  else{
-    $('map-cutter-filter').value='all';
-    $('map-site-filter').value='all';
-  }
+  if(state.result)renderResult();
   $('results').classList.toggle('hidden',session.resultsHidden);
-  $('feature-detail').textContent=session.detail;$('feature-detail').classList.toggle('hidden',session.detailHidden);
+  const cleared=session.selectedFeature?.type==='restriction_site'&&!EnzymePicker.has(session.selectedFeature.enzyme);
+  $('feature-detail').textContent=cleared?'':session.detail;$('feature-detail').classList.toggle('hidden',cleared||session.detailHidden);
   $('viewer-name-status').textContent=session.nameStatus;
   const focus=session.focus?.isConnected?session.focus:document.querySelector(`.view.active [data-view-plasmid="${session.id}"]`);
   focus?.focus({preventScroll:true});
@@ -1422,13 +1361,13 @@ function restorePlasmidViewer(){
 }
 async function viewPlasmid(id){return viewSequenceRecord(()=>api('/api/plasmids/'+id),'/api/plasmids/'+id+'/genbank',id);}
 window.JunctionSequenceViewer={open:record=>viewSequenceRecord(async()=>record),openPlasmid:viewPlasmid,preview:createSequenceMapPreview};
-async function viewSequenceRecord(load,downloadUrl='',id=null,filters={}){
+async function viewSequenceRecord(load,downloadUrl='',id=null){
   const dialog=$('plasmid-view-dialog');if(dialog.open)return;
   // A close event may still be queued when the next preview opens.
   if(plasmidViewerSession)restorePlasmidViewer();
   const panel=document.querySelector('.viewer-panel'),tooltip=$('map-tooltip');
   plasmidViewerSession={id,result:state.result,mapMode:state.mapMode,selectedFeature:state.selectedFeature,
-    sequenceStart:$('sequence-start').value,filters:{cuts:$('map-cutter-filter').value,enzyme:$('map-site-filter').value},resultsHidden:$('results').classList.contains('hidden'),
+    sequenceStart:$('sequence-start').value,resultsHidden:$('results').classList.contains('hidden'),
     detail:$('feature-detail').textContent,detailHidden:$('feature-detail').classList.contains('hidden'),nameStatus:$('viewer-name-status').textContent,
     panel,panelParent:panel.parentNode,panelNext:panel.nextSibling,tooltip,tooltipParent:tooltip.parentNode,tooltipNext:tooltip.nextSibling,focus:document.activeElement};
   clearTimeout(assemblyCheckTimer);checkCounter++;hideMapTooltip();
@@ -1442,7 +1381,7 @@ async function viewSequenceRecord(load,downloadUrl='',id=null,filters={}){
     state.result={...plasmid,viewerPlasmidId:id,viewerReadOnly:!id,storedReference:true,gc:100*[...plasmid.sequence].filter(c=>c==='G'||c==='C').length/plasmid.sequence.length,junctions:[],errors:[],warnings:['Stored reference'],reaction:{rows:[],warnings:[]}};
     state.mapMode=plasmid.circular?'circular':'linear';state.selectedFeature=null;$('sequence-start').value=1;
     $('plasmid-view-context').textContent=plasmid.viewSummary||'';
-    $('feature-detail').classList.add('hidden');panel.classList.remove('hidden');$('plasmid-view-loading').classList.add('hidden');renderResult(filters);
+    $('feature-detail').classList.add('hidden');panel.classList.remove('hidden');$('plasmid-view-loading').classList.add('hidden');renderResult();
   }catch(error){if(request===plasmidViewRequest&&dialog.open)$('plasmid-view-loading').textContent=error.message;}
 }
 let sequenceMapPreviewIndex=0;
@@ -1450,13 +1389,13 @@ function createSequenceMapPreview(host,input){
   // A separate record and DOM scope keep Design previews out of the builder draft.
   const record=JSON.parse(JSON.stringify(input)),length=record.sequence.length,tooltipId='sequence-preview-tooltip-'+(++sequenceMapPreviewIndex);
   let mode=record.circular?'circular':'linear',disposed=false,frame=null,renderedWidth=-1;
-  host.innerHTML=`<div class="sequence-preview-toolbar"><h3>${esc(record.viewerTitle||'Assembly')}</h3><div class="segmented"><button type="button" data-preview-mode="circular" ${record.circular?'':'disabled'}>Circular</button><button type="button" data-preview-mode="linear">Linear</button></div><label>Filter<select data-preview-cutters aria-label="Example assembly cutter count"></select></label><label>Enzyme<select data-preview-sites aria-label="Example assembly restriction enzymes"></select></label><button type="button" class="icon-button" data-preview-open aria-label="View example assembly" title="View sequence" aria-haspopup="dialog">${inventoryIcon('view')}</button></div><div class="sequence-preview-map" aria-label="Example assembly map"></div><div class="sequence-preview-detail hidden" role="status"></div><div id="${tooltipId}" class="map-tooltip hidden" role="tooltip"></div>`;
+  host.innerHTML=`<div class="sequence-preview-toolbar"><h3>${esc(record.viewerTitle||'Assembly')}</h3><div class="segmented"><button type="button" data-preview-mode="circular" ${record.circular?'':'disabled'}>Circular</button><button type="button" data-preview-mode="linear">Linear</button></div><button type="button" class="secondary compact" data-preview-enzymes>Choose enzymes</button><button type="button" class="icon-button" data-preview-open aria-label="View example assembly" title="View sequence" aria-haspopup="dialog">${inventoryIcon('view')}</button></div><div class="sequence-preview-map" aria-label="Example assembly map"></div><div class="sequence-preview-detail hidden" role="status"></div><div id="${tooltipId}" class="map-tooltip hidden" role="tooltip"></div>`;
   const map=host.querySelector('.sequence-preview-map'),detail=host.querySelector('.sequence-preview-detail'),tooltip=host.querySelector('.map-tooltip');
   const features=mapFeatures({...record,storedReference:true});
-  const cutters=host.querySelector('[data-preview-cutters]'),picker=host.querySelector('[data-preview-sites]');
-  const previewSites=createSitePicker(PlasmidFeatures.previewAnnotations(record),cutters,picker,()=>{
+  const annotations=PlasmidFeatures.previewAnnotations(record);
+  EnzymePicker.bind(host.querySelector('[data-preview-enzymes]'),EnzymePicker.countsFor(annotations),()=>{
     detail.classList.add('hidden');render();
-  },enzymePreferences.map,(cuts,enzyme)=>rememberEnzyme('map',cuts,enzyme));
+  });
   function hide(){tooltip.classList.add('hidden');map.querySelectorAll('.is-hovered').forEach(node=>node.classList.remove('is-hovered'));}
   function description(feature,site=false){return site?`${feature.enzyme} · ${mapSiteRange(feature,length)} · ${feature.annotated?'Record annotation':feature.motif||''}`:featureSummary(feature,record);}
   function hover(event,node,feature,index,site=false){
@@ -1474,7 +1413,7 @@ function createSequenceMapPreview(host,input){
   }
   function render(){
     if(disposed)return;hide();renderedWidth=map.clientWidth;
-    const sites=previewSites();
+    const sites=EnzymePicker.visibleSites(annotations);
     const width=Math.max(620,renderedWidth||780),tools=mapTextTools(map);
     map.innerHTML=(mode==='circular'?circularMapSvg:linearMapSvg)(record,features,width,tools,sites,tooltipId);
     host.querySelectorAll('[data-preview-mode]').forEach(button=>{const active=button.dataset.previewMode===mode;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
@@ -1488,7 +1427,7 @@ function createSequenceMapPreview(host,input){
     bind('[data-feature]',index=>features[index],false);bind('[data-site]',index=>sites.find(site=>site.index===index),true);
   }
   host.querySelectorAll('[data-preview-mode]').forEach(button=>button.onclick=()=>{mode=button.dataset.previewMode;render();});
-  host.querySelector('[data-preview-open]').onclick=()=>{hide();viewSequenceRecord(async()=>record,'',null,{cuts:cutters.value,enzyme:picker.value});};
+  host.querySelector('[data-preview-open]').onclick=()=>{hide();viewSequenceRecord(async()=>record);};
   const observer=new ResizeObserver(()=>{if(disposed||!map.clientWidth||Math.abs(map.clientWidth-renderedWidth)<1)return;cancelAnimationFrame(frame);frame=requestAnimationFrame(render);});
   observer.observe(map);window.addEventListener('scroll',hide,{passive:true,capture:true});window.addEventListener('resize',hide,{passive:true});
   render();
@@ -1831,30 +1770,15 @@ function renderFragmentSequence(){
   const mapping=kind==='construct_sequence'?part.construct_restriction_map:part.restriction_map;
   $('fragment-restrictions').hidden=!mapping;
   if(!mapping)return;
-  const picker=$('fragment-enzyme'),filter=$('fragment-cutters');
-  const names=Object.keys(mapping.enzymes).sort(PlasmidFeatures.siteOrder);
-  const saved=enzymePreferences.fragment;
-  filter.value=saved?.cuts&&saved.cuts!=='all'&&names.some(name=>mapping.enzymes[name].cuts.length===Number(saved.cuts))?saved.cuts:'';
-  function describe(){
-    const entry=mapping.enzymes[picker.value];
-    const starts=entry?.starts.map(p=>Math.abs(p)+(p<0?' (−)':' (+)')).join(', ');
-    $('fragment-site-positions').textContent=entry?
-      entry.motif+' · Linear DNA · 1-based\nRecognition starts (strand) · '+starts+'\nFirst bases after cuts · '+entry.cuts.join(', '):'No cutters in this group.';
-  }
-  function populate(previous){
-    const visible=names.filter(name=>!filter.value||mapping.enzymes[name].cuts.length===Number(filter.value));
-    picker.replaceChildren(...visible.map(name=>{
-      const n=mapping.enzymes[name].cuts.length;
-      return new Option(name+' · '+n+(n===1?' cut':' cuts'),name);
-    }));
-    picker.disabled=!visible.length;
-    if(visible.includes(previous))picker.value=previous;
-    describe();
-  }
-  const save=()=>rememberEnzyme('fragment',filter.value,picker.value);
-  filter.onchange=()=>{populate(picker.value);save();};
-  picker.onchange=()=>{describe();save();};
-  populate(saved?.enzyme);
+  const counts=new Map(Object.entries(mapping.enzymes).map(([name,entry])=>[name,entry.cuts.length]));
+  EnzymePicker.bind($('fragment-enzymes'),counts,renderFragmentSequence);
+  const names=[...counts.keys()].filter(EnzymePicker.has).sort(PlasmidFeatures.siteOrder);
+  $('fragment-site-positions').textContent=names.map(name=>{
+    const entry=mapping.enzymes[name];
+    const starts=entry.starts.map(p=>Math.abs(p)+(p<0?' (−)':' (+)')).join(', ');
+    return name+' · '+entry.motif+' · Linear DNA · 1-based\nRecognition starts (strand) · '+starts+
+      '\nFirst bases after cuts · '+entry.cuts.join(', ');
+  }).join('\n\n')||(EnzymePicker.size?'No selected cutters on this sequence':'No enzymes selected');
 }
 async function copyFragmentSequence(){
   const sequence=$('fragment-sequence-text').value,token=fragmentSequenceToken;if(!sequence)return;
@@ -1909,14 +1833,15 @@ function plateEndHtml(end,part){
   return `${overhangHtml(end.overhang)}<small>nt ${platePosition(end.start,end.end)}</small>${part.construct_offset?`<small>Construct ${platePosition(end.construct_start,end.construct_end)}</small>`:''}`;
 }
 function plateSitesHtml(part){
-  if(!part.sites.length)return '<div class="small muted">No BsaI, BsmBI, BbsI or HindIII sites. Open Sequence for cutters with 1–3 cuts.</div>';
-  return `<section class="well-sites" aria-label="Detected restriction sites"><h4>Assembly sites</h4><div class="small muted">Open Sequence for cutters with 1–3 cuts. Fragment positions · 1-based · 5′→3′</div>${part.sites.map(site=>`<div class="well-site"><div class="well-site-heading"><b>${esc(site.enzyme)}</b><small>${site.strand===1?'Forward':'Reverse'}${site.location?' · '+esc(site.location):''}</small></div><small>Site ${platePosition(site.start,site.end)} · <code>${esc(site.motif)}</code></small><div class="well-site-overhang">${site.overhang?`${overhangHtml(site.overhang)}<small>Overhang ${platePosition(site.overhang_start,site.overhang_end)}</small>`:'<small class="muted">Overhang outside fragment</small>'}</div>${part.construct_offset?`<small class="muted">Construct site ${platePosition(site.construct_start,site.construct_end)}${site.overhang?' · overhang '+platePosition(site.construct_overhang_start,site.construct_overhang_end):''}</small>`:''}</div>`).join('')}</section>`;
+  const sites=part.sites.filter(site=>part.selected_cutters.includes(site.enzyme));
+  if(!sites.length)return '<div class="small muted">Open Sequence to choose enzymes and view positions.</div>';
+  return `<section class="well-sites" aria-label="Detected restriction sites"><h4>Assembly sites</h4><div class="small muted">Open Sequence for cutters with 1–3 cuts. Fragment positions · 1-based · 5′→3′</div>${sites.map(site=>`<div class="well-site"><div class="well-site-heading"><b>${esc(site.enzyme)}</b><small>${site.strand===1?'Forward':'Reverse'}${site.location?' · '+esc(site.location):''}</small></div><small>Site ${platePosition(site.start,site.end)} · <code>${esc(site.motif)}</code></small><div class="well-site-overhang">${site.overhang?`${overhangHtml(site.overhang)}<small>Overhang ${platePosition(site.overhang_start,site.overhang_end)}</small>`:'<small class="muted">Overhang outside fragment</small>'}</div>${part.construct_offset?`<small class="muted">Construct site ${platePosition(site.construct_start,site.construct_end)}${site.overhang?' · overhang '+platePosition(site.construct_overhang_start,site.construct_overhang_end):''}</small>`:''}</div>`).join('')}</section>`;
 }
 function renderPlateWellDetails(){
   const plate=state.plateView,well=state.plateWell,part=plate?.fragments.find(f=>f.well===well),target=$('plate-well-details');
   if(!part){target.innerHTML=`<h3>${esc(well)}</h3><span class="small muted">Empty well</span>`;return;}
   const inv=part.inventory,archived=plate.archived_at||part.archived_at;
-  target.innerHTML=`<div class="panel-heading"><h3>${esc(well)}</h3><div class="well-detail-actions"><span class="badge ${archived?'neutral':''}">${archived?'Archived':'Active'}</span>${!archived?`<button class="icon-button archive-button" type="button" data-plate-archive-well="${part.id}" aria-label="Archive well ${esc(well)}" title="Archive well">${inventoryIcon('trash')}</button>`:''}</div></div><b class="well-detail-name">${esc(part.name)}</b><div class="small muted">${esc(plateLabel(plate.plate_id))}</div>${part.detected_enzymes.length?`<div class="well-enzyme-flags">${part.detected_enzymes.map(enzyme=>`<span class="badge neutral">${esc(enzyme)}</span>`).join('')}</div>`:''}<dl class="well-detail-grid"><dt>Length</dt><dd>${fmt(part.length,0)} bp</dd><dt>Construct</dt><dd>${fmt(part.physical_length,0)} bp</dd>${part.fusion_ends.map(end=>`<dt>${end.label}</dt><dd class="well-overhang">${plateEndHtml(end,part)}</dd>`).join('')}</dl>${part.adapter_enzyme?`<div class="small muted">Adapters · ${esc(part.adapter_enzyme)}</div>`:''}${plateSitesHtml(part)}<button class="secondary compact" type="button" data-well-sequence="${part.id}" aria-haspopup="dialog">${inventoryIcon('view')} Sequence</button><details class="well-stock-details"><summary>Stock</summary><dl class="well-detail-grid"><dt>Yield</dt><dd>${inventoryQuantity(inv.yield_ng)} ng</dd><dt>Resuspend</dt><dd>${inventoryQuantity(inv.resuspension_ul)} µL</dd><dt>Stock</dt><dd>${inventoryQuantity(inv.stock_ng_ul)} ng/µL</dd><dt>Use</dt><dd>${inventoryQuantity(inv.input_volume_ul)} µL</dd><dt>Stock basis</dt><dd>${inv.saved?'Saved':'Planned'}</dd></dl>${inv.warnings?.length?messages([],inv.warnings):''}</details>${part.notes?`<details class="well-notes"><summary>Notes</summary><p>${esc(part.notes)}</p></details>`:''}`;
+  target.innerHTML=`<div class="panel-heading"><h3>${esc(well)}</h3><div class="well-detail-actions"><span class="badge ${archived?'neutral':''}">${archived?'Archived':'Active'}</span>${!archived?`<button class="icon-button archive-button" type="button" data-plate-archive-well="${part.id}" aria-label="Archive well ${esc(well)}" title="Archive well">${inventoryIcon('trash')}</button>`:''}</div></div><b class="well-detail-name">${esc(part.name)}</b><div class="small muted">${esc(plateLabel(plate.plate_id))}</div>${part.selected_cutters.length?`<div class="well-enzyme-flags">${part.selected_cutters.map(enzyme=>`<span class="badge neutral">${esc(enzyme)}</span>`).join('')}</div>`:''}<dl class="well-detail-grid"><dt>Length</dt><dd>${fmt(part.length,0)} bp</dd><dt>Construct</dt><dd>${fmt(part.physical_length,0)} bp</dd>${part.fusion_ends.map(end=>`<dt>${end.label}</dt><dd class="well-overhang">${plateEndHtml(end,part)}</dd>`).join('')}</dl>${plateSitesHtml(part)}<button class="secondary compact" type="button" data-well-sequence="${part.id}" aria-haspopup="dialog">${inventoryIcon('view')} Sequence</button><details class="well-stock-details"><summary>Stock</summary><dl class="well-detail-grid"><dt>Yield</dt><dd>${inventoryQuantity(inv.yield_ng)} ng</dd><dt>Resuspend</dt><dd>${inventoryQuantity(inv.resuspension_ul)} µL</dd><dt>Stock</dt><dd>${inventoryQuantity(inv.stock_ng_ul)} ng/µL</dd><dt>Use</dt><dd>${inventoryQuantity(inv.input_volume_ul)} µL</dd><dt>Stock basis</dt><dd>${inv.saved?'Saved':'Planned'}</dd></dl>${inv.warnings?.length?messages([],inv.warnings):''}</details>${part.notes?`<details class="well-notes"><summary>Notes</summary><p>${esc(part.notes)}</p></details>`:''}`;
   target.querySelector('[data-well-sequence]').onclick=()=>openFragmentSequence(part.id);
   const archive=target.querySelector('[data-plate-archive-well]');if(archive){archive.disabled=state.plateArchiveBusy||!canArchivePlate();archive.onclick=()=>archiveFromPlate([part.id]);}
 }
@@ -1956,7 +1881,7 @@ async function archiveFromPlate(fragmentIds=[],wholePlate=false){
 function hidePlateTooltip(){$('plate-well-tooltip').classList.add('hidden');}
 function showPlateTooltip(button){
   const p=state.plateView,f=p?.fragments.find(part=>part.well===button.dataset.plateWell),tip=$('plate-well-tooltip');if(!p)return;
-  tip.innerHTML=`<b>${esc(button.dataset.plateWell)}${f?' · '+esc(f.name):''}</b>${f?`<div>${fmt(f.length,0)} bp · ${inventoryQuantity(f.inventory.stock_ng_ul)} ng/µL</div><div>${inventoryQuantity(f.inventory.resuspension_ul)} µL resuspend${p.archived_at||f.archived_at?' · Archived':''}</div><div>${esc(f.detected_enzymes.join(' · ')||'No restriction sites')}</div>${f.fusion_ends.map(end=>`<div>${end.label} ${overhangHtml(end.overhang)} · nt ${platePosition(end.start,end.end)}</div>`).join('')}${Overhangs.labels(...plateOverhangValues(f)).map(value=>`<div>Palindromic · ${overhangHtml(value)}</div>`).join('')}`:'<div>Empty well</div>'}`;
+  tip.innerHTML=`<b>${esc(button.dataset.plateWell)}${f?' · '+esc(f.name):''}</b>${f?`<div>${fmt(f.length,0)} bp · ${inventoryQuantity(f.inventory.stock_ng_ul)} ng/µL</div><div>${inventoryQuantity(f.inventory.resuspension_ul)} µL resuspend${p.archived_at||f.archived_at?' · Archived':''}</div><div>${esc(f.selected_cutters.join(' · ')||'No selected cutters')}</div>${f.fusion_ends.map(end=>`<div>${end.label} ${overhangHtml(end.overhang)} · nt ${platePosition(end.start,end.end)}</div>`).join('')}${Overhangs.labels(...plateOverhangValues(f)).map(value=>`<div>Palindromic · ${overhangHtml(value)}</div>`).join('')}`:'<div>Empty well</div>'}`;
   tip.classList.remove('hidden');const rect=button.getBoundingClientRect(),box=tip.getBoundingClientRect();tip.style.left=Math.max(12,Math.min(innerWidth-box.width-12,rect.left))+'px';tip.style.top=(rect.bottom+box.height+12<innerHeight?rect.bottom+7:Math.max(12,rect.top-box.height-7))+'px';
 }
 
@@ -2223,7 +2148,7 @@ function initializeCompare(){
 }
 function renderAlignment(m){
   const target=$('compare-alignment-panel');let model;
-  try{model=DifferenceViewer.build(m);}catch(error){target.innerHTML=messages([error.message]);return;}
+  try{model=DifferenceViewer.build(m,EnzymePicker.has);}catch(error){target.innerHTML=messages([error.message]);return;}
   const selected=model.changes.length?0:null,size=60;
   comparisonPopup.differenceNavigator={model,selected,filter:'all',size,start:DifferenceViewer.startFor(model,selected===null?0:model.changes[selected].startColumn,size)};
   const paths=m.assembly_paths?.length?m.assembly_paths:m.parts?.length?[{parts:m.parts,assembly_enzymes:m.assembly_enzymes}]:[];
@@ -2803,7 +2728,13 @@ $('tab-load-retry').onclick=()=>showView(location.hash.slice(1));
   try{
     await JunctionAccount.ready;
     const workspace=await api('/api/workspace?scope=shell');
-    Object.assign(enzymePreferences,workspace.enzyme_preferences);
+    PlasmidFeatures.setCatalog(workspace.restriction_catalog||[]);
+    EnzymePicker.init(workspace,async names=>{
+      const result=await api('/api/workspace/restriction-selection',{...jsonBody({names}),method:'PUT'});
+      if($('plate-viewer').open)loadPlateView();
+      return result;
+    });
+    EnzymePicker.bind($('library-enzymes'));
     sandbox.preferences={...workspace.data,assembly_name:workspace.assembly_name};
     state.workspaceContextVersion=workspace.context_version;
     state.workbenchId=workspace.data.workbench_id||null;state.worksheetIds=workspace.data.worksheet_ids||{};

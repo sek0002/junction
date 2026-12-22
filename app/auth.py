@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 from contextvars import ContextVar
+from functools import cache
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import database as store
+from . import database as store, restrictions
 
 COOKIE='junction_session'
 SESSION_SECONDS=7*24*60*60
@@ -106,6 +107,9 @@ def initialize():
             user_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
             viewer TEXT NOT NULL, cuts TEXT NOT NULL, enzyme TEXT NOT NULL,
             PRIMARY KEY(user_id,viewer));
+        CREATE TABLE IF NOT EXISTS user_enzyme_selection(
+            user_id INTEGER PRIMARY KEY REFERENCES auth_users(id) ON DELETE CASCADE,
+            names TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS user_workspaces(
             user_id INTEGER PRIMARY KEY REFERENCES auth_users(id),data TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
@@ -251,12 +255,20 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if user and right and not permitted(user,right):
             await run_in_threadpool(audit,actor,request.method,path,403)
             return JSONResponse({'detail':'Your account does not have permission for this library change.'},status_code=403,headers={'Cache-Control':'no-store'})
+        # Resolve preferences only for requests that render export annotations.
+        @cache
+        def selection():
+            with store.connection() as db:
+                return restrictions.selection_for(db, user['id'])
+
+        scope=restrictions.export_selection.set(selection if user else None)
         token=_user.set(user)
         guard = store.read_only.set(target is not None)
         try:response=await call_next(request)
         finally:
             store.read_only.reset(guard)
             _user.reset(token)
+            restrictions.export_selection.reset(scope)
         actor=getattr(request.state,'audit_user',None) or actor
         if getattr(request.state,'view_audit',None):
             await run_in_threadpool(audit,actor,'VIEW AS',request.state.view_audit,response.status_code)
