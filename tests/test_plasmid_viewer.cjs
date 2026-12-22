@@ -60,14 +60,14 @@ test('Design previews reuse the map read-only and restore the original assembly 
   assert.equal(f.node('plasmid-view-context').textContent,'');
 });
 
-function pickerFixture(names,initial,record){
+function pickerFixture(names,initial,record,onSelect){
   const select=()=>({replaceChildren(...options){this.options=options;},change(value){this.value=value;this.onchange();}});
   const cutters=select(),picker=select();
   const Option=class{constructor(text,value){this.text=text;this.value=value;}};
   const context=vm.createContext({Option,PlasmidFeatures:require('../app/static/plasmid-features.js')});
   vm.runInContext(source.slice(source.indexOf('function createSitePicker('),source.indexOf('let mapSites=')),context);
   const rows=names.map(enzyme=>Object.freeze({enzyme}));
-  const selected=context.createSitePicker(record?context.PlasmidFeatures.previewAnnotations(record):rows,cutters,picker,()=>{},initial);
+  const selected=context.createSitePicker(record?context.PlasmidFeatures.previewAnnotations(record):rows,cutters,picker,()=>{},initial,onSelect);
   return {cutters,picker,selected,annotations:context.PlasmidFeatures.previewAnnotations,values:()=>picker.options.map(o=>o.value),indices:()=>Array.from(selected(),s=>s.index)};
 }
 test('preview picker lists detected names, exact counts and original marker indices',()=>{
@@ -157,4 +157,18 @@ test('Biopython maps filter by cuts independently of site count and ignore exclu
   f.cutters.change('3');
   assert.deepEqual(f.values(),['all','EcoRI','none']);
   assert.equal(f.selected()[0].cutCount,3);
+});
+
+test('only deliberate picker changes replace the saved user choice',()=>{
+  const saved={cuts:'2',enzyme:'BsmBI'},writes=[];
+  const select=(cuts,enzyme)=>writes.push({cuts,enzyme});
+  const absent=pickerFixture(['EcoRI'],saved,null,select);
+  assert.equal(absent.picker.value,'all');
+  const restored=pickerFixture(['BsmBI','BsmBI','EcoRI'],saved,null,select);
+  assert.equal(restored.cutters.value,'2');
+  assert.equal(restored.picker.value,'BsmBI');
+  assert.deepEqual(writes,[]);
+  restored.cutters.change('1');
+  restored.picker.change('EcoRI');
+  assert.deepEqual(writes,[{cuts:'1',enzyme:'all'},{cuts:'1',enzyme:'EcoRI'}]);
 });

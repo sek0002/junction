@@ -44,6 +44,29 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.bob.get('/api/workspace').json()['data'],bob)
         self.assertEqual(self.admin.get('/api/workspace').json()['data'],{})
 
+    def test_enzyme_preferences_follow_account_across_sessions_outside_workspace(self):
+        url='/api/workspace/enzyme-preferences/'
+        def preferences(client):
+            return client.get('/api/workspace?scope=shell').json()['enzyme_preferences']
+        choices={'map':{'cuts':'2','enzyme':'BsmBI + BsaI'},'fragment':{'cuts':'3','enzyme':'EcoRI'}}
+        for viewer,choice in choices.items():
+            self.assertEqual(self.alice.put(url+viewer,json=choice).status_code,200)
+        self.assertEqual(preferences(self.bob),{})
+        self.assertEqual(self.alice.get('/api/workspace').json()['data'],{})
+        self.assertEqual(self.alice.put('/api/workspace',json={'data':{'view':'home'}}).status_code,200)
+        self.alice.post('/api/auth/logout')
+        store.initialize()
+        self.alice.post('/api/auth/login',json={'username':'alice','pin':'654321'})
+        self.assertEqual(preferences(self.alice),choices)
+        other={'cuts':'all','enzyme':'none'}
+        self.assertEqual(self.admin.put(url+'map',json=other,
+            headers={'X-Junction-View-As':str(self.alice_info['id'])}).status_code,403)
+        self.assertEqual(self.alice.put(url+'map',json=other|{'cuts':'4'}).status_code,422)
+        self.assertEqual(self.alice.put(url+'map',json=other|{'enzyme':'<script>'}).status_code,422)
+        self.assertEqual(preferences(self.alice),choices)
+        self.assertEqual(self.alice.put(url+'map',json=other).status_code,200)
+        self.assertEqual(preferences(self.alice),choices|{'map':other})
+
     def test_lazy_worksheet_reads_and_partial_saves_preserve_unopened_drafts(self):
         data={'mrna':{'draft':{'records':[{'name':'Stored input','sequence':'ATG'}]}},
               'draft':self.build,'compareView':{'search':'before'},'extension':{'legacy':True}}

@@ -344,6 +344,8 @@ Junction retains enzymes with **one, two or three distinct predicted cuts** on e
 
 Open **Sequence** on a fragment or well to choose an enzyme, switch between fragment and construct DNA, or download the selected GenBank. In the plasmid, Assembly, Design and Compare map viewers, choose **Single cutters**, **Double cutters** or **Triple cutters**. Dense overviews show 60 markers. Select an enzyme to see all of its recognition sites and click a marker in the full viewer for predicted cut positions.
 
+Junction saves your selected cutter count and enzyme to your account automatically. Maps share one preference across the Assembly, Design, Compare and plasmid viewers. The fragment sequence viewer remembers a separate choice for fragments and constructs. When a record lacks your preferred enzyme, the viewer uses an available option for that record and keeps your preference for the next compatible sequence. These choices stay out of shared worksheets and workbenches.
+
 The record detail API returns `restriction_map` and, for a distinct construct, `construct_restriction_map`. Each enzyme has a motif, size, signed 1-based recognition starts (negative for the reverse strand) and 1-based first bases after cuts on the supplied strand. Sequence predictions do not account for methylation or reaction conditions.
 
 GenBank exports include labelled `misc_binding` features with cut positions and joined locations for sites crossing the origin. Re-import regenerates these derived features and preserves user annotations. Design tables and raw plate CSV files include cut counts. Comparison workbooks include positions for new queries. FASTA remains sequence-only.

@@ -102,6 +102,10 @@ def initialize():
             action TEXT NOT NULL,target TEXT NOT NULL,status INTEGER NOT NULL,
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
         CREATE INDEX IF NOT EXISTS activity_user ON activity_log(user_id,id);
+        CREATE TABLE IF NOT EXISTS user_enzyme_preferences(
+            user_id INTEGER NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+            viewer TEXT NOT NULL, cuts TEXT NOT NULL, enzyme TEXT NOT NULL,
+            PRIMARY KEY(user_id,viewer));
         CREATE TABLE IF NOT EXISTS user_workspaces(
             user_id INTEGER PRIMARY KEY REFERENCES auth_users(id),data TEXT NOT NULL DEFAULT '{}',
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP);

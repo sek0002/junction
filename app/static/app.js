@@ -1054,10 +1054,22 @@ function renderAssemblyFeedback(r){
   updateFragmentChecks(r);
   $('download-gb').disabled=!valid;$('save-assembly').disabled=!valid;$('save-backbone').disabled=!valid||!r.backbone_template?.eligible;$('save-backbone').title=r.backbone_template?.eligible?'Save backbone · '+r.backbone_template.enzymes.join(' / '):'Requires a circular assembly with a usable Golden Gate cassette';
 }
-function renderResult(filters={cuts:$('map-cutter-filter').value,enzyme:$('map-site-filter').value}){
+// Accounts keep their own viewer choices across workbench changes. Only explicit
+// selections write preferences, so a missing enzyme never replaces a saved one.
+const enzymePreferences={};
+let enzymeWrite=Promise.resolve();
+function rememberEnzyme(viewer,cuts,enzyme){
+  if(window.JunctionAccount?.viewing)return;
+  const choice={cuts:cuts||'all',enzyme:enzyme||'all'};
+  enzymePreferences[viewer]=choice;
+  enzymeWrite=enzymeWrite.then(()=>api('/api/workspace/enzyme-preferences/'+viewer,{
+    ...jsonBody(choice),method:'PUT',keepalive:true
+  })).catch(error=>toast('Enzyme preference not saved · '+error.message));
+}
+function renderResult(filters={}){
   mapSites=createSitePicker(PlasmidFeatures.previewAnnotations(state.result),$('map-cutter-filter'),$('map-site-filter'),()=>{
     renderMap();renderSequence();
-  },filters);
+  },filters.cuts?filters:enzymePreferences.map,(cuts,enzyme)=>rememberEnzyme('map',cuts,enzyme));
   const r=state.result;$('viewer-name').readOnly=!!r.viewerReadOnly||!!r.viewerPlasmidId&&!!window.JunctionAccount&&!window.JunctionAccount.allowed('can_edit');if(document.activeElement!==$('viewer-name'))$('viewer-name').value=r.name||'';$('viewer-name-status').textContent='';$('viewer-name').title=r.viewerReadOnly?'Read-only Design preview':'Click to rename';
   $('viewer-download-gb').classList.toggle('hidden',!!r.storedReference&&!r.viewerPlasmidId);
   $('viewer-download-gb').disabled=!r.sequence||!!r.errors?.length;
@@ -1135,7 +1147,7 @@ function mapFeatureGroup(index,feature,content,kind='geometry',length=state.resu
 const mapSiteColors={BsaI:'var(--site-bsai)',BsmBI:'var(--site-bsmbi)',BbsI:'var(--site-bbsi)',HindIII:'var(--site-hindiii)'};
 // The picker only reads the current preview's annotations. Keep the original
 // indices so map labels, leaders and tooltips still refer to the same sites.
-function createSitePicker(annotations,cutters,picker,redraw,initial={}){
+function createSitePicker(annotations,cutters,picker,redraw,initial={},onSelect=()=>{}){
   const sites=[],counts=new Map();
   (annotations||[]).forEach((site,index)=>{
     const name=site?.enzyme;
@@ -1172,8 +1184,9 @@ function createSitePicker(annotations,cutters,picker,redraw,initial={}){
     picker.value=options.some(o=>o.value===selected)?selected:'all';
   }
   populate(initial.enzyme);
-  cutters.onchange=()=>{populate('all');redraw();};
-  picker.onchange=redraw;
+  const changed=()=>{onSelect(cutters.value,picker.value);redraw();};
+  cutters.onchange=()=>{populate('all');changed();};
+  picker.onchange=changed;
   return ()=>{
     if(picker.value==='none')return [];
     const selected=picker.value==='all'?groups.get(cutters.value):
@@ -1443,7 +1456,7 @@ function createSequenceMapPreview(host,input){
   const cutters=host.querySelector('[data-preview-cutters]'),picker=host.querySelector('[data-preview-sites]');
   const previewSites=createSitePicker(PlasmidFeatures.previewAnnotations(record),cutters,picker,()=>{
     detail.classList.add('hidden');render();
-  });
+  },enzymePreferences.map,(cuts,enzyme)=>rememberEnzyme('map',cuts,enzyme));
   function hide(){tooltip.classList.add('hidden');map.querySelectorAll('.is-hovered').forEach(node=>node.classList.remove('is-hovered'));}
   function description(feature,site=false){return site?`${feature.enzyme} · ${mapSiteRange(feature,length)} · ${feature.annotated?'Record annotation':feature.motif||''}`:featureSummary(feature,record);}
   function hover(event,node,feature,index,site=false){
@@ -1799,7 +1812,7 @@ async function openInventoryFragment(part){
 }
 async function openFragmentSequence(id,record=null){
   const token=++fragmentSequenceToken,dialog=$('fragment-sequence-dialog');fragmentSequenceRecord=null;
-  $('fragment-cutters').value='';$('fragment-sequence-gb').hidden=true;$('fragment-restrictions').hidden=true;
+  $('fragment-sequence-gb').hidden=true;$('fragment-restrictions').hidden=true;
   $('fragment-sequence-title').textContent='Sequence';$('fragment-sequence-text').value='';$('fragment-sequence-status').textContent='Loading…';$('fragment-sequence-kind').hidden=true;$('fragment-sequence-copy').disabled=true;
   if(!dialog.open)dialog.showModal();
   try{
@@ -1820,14 +1833,15 @@ function renderFragmentSequence(){
   if(!mapping)return;
   const picker=$('fragment-enzyme'),filter=$('fragment-cutters');
   const names=Object.keys(mapping.enzymes).sort(PlasmidFeatures.siteOrder);
-  picker.onchange=()=>{
+  const saved=enzymePreferences.fragment;
+  filter.value=saved?.cuts&&saved.cuts!=='all'&&names.some(name=>mapping.enzymes[name].cuts.length===Number(saved.cuts))?saved.cuts:'';
+  function describe(){
     const entry=mapping.enzymes[picker.value];
     const starts=entry?.starts.map(p=>Math.abs(p)+(p<0?' (−)':' (+)')).join(', ');
     $('fragment-site-positions').textContent=entry?
       entry.motif+' · Linear DNA · 1-based\nRecognition starts (strand) · '+starts+'\nFirst bases after cuts · '+entry.cuts.join(', '):'No cutters in this group.';
-  };
-  filter.onchange=()=>{
-    const previous=picker.value;
+  }
+  function populate(previous){
     const visible=names.filter(name=>!filter.value||mapping.enzymes[name].cuts.length===Number(filter.value));
     picker.replaceChildren(...visible.map(name=>{
       const n=mapping.enzymes[name].cuts.length;
@@ -1835,9 +1849,12 @@ function renderFragmentSequence(){
     }));
     picker.disabled=!visible.length;
     if(visible.includes(previous))picker.value=previous;
-    picker.onchange();
-  };
-  filter.onchange();
+    describe();
+  }
+  const save=()=>rememberEnzyme('fragment',filter.value,picker.value);
+  filter.onchange=()=>{populate(picker.value);save();};
+  picker.onchange=()=>{describe();save();};
+  populate(saved?.enzyme);
 }
 async function copyFragmentSequence(){
   const sequence=$('fragment-sequence-text').value,token=fragmentSequenceToken;if(!sequence)return;
@@ -2786,6 +2803,7 @@ $('tab-load-retry').onclick=()=>showView(location.hash.slice(1));
   try{
     await JunctionAccount.ready;
     const workspace=await api('/api/workspace?scope=shell');
+    Object.assign(enzymePreferences,workspace.enzyme_preferences);
     sandbox.preferences={...workspace.data,assembly_name:workspace.assembly_name};
     state.workspaceContextVersion=workspace.context_version;
     state.workbenchId=workspace.data.workbench_id||null;state.worksheetIds=workspace.data.worksheet_ids||{};
