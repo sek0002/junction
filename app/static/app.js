@@ -1144,9 +1144,10 @@ function createSitePicker(annotations,cutters,picker,redraw,initial={}){
     counts.set(name,(counts.get(name)||0)+1);
   });
   for(const site of sites)site.siteCount=counts.get(site.enzyme);
-  const names=[...counts.keys()].sort(PlasmidFeatures.siteOrder);
-  const groups=new Map([['all',names],['1',names.filter(n=>counts.get(n)===1)],['2',names.filter(n=>counts.get(n)===2)]]);
-  const choices=['All cutters','Single cutters','Double cutters'];
+  const cutCounts=new Map(sites.map(s=>[s.enzyme,s.cutCount??s.siteCount]));
+  const names=[...counts.keys()].filter(name=>[1,2,3].includes(cutCounts.get(name))).sort(PlasmidFeatures.siteOrder);
+  const groups=new Map([['all',names],...[1,2,3].map(n=>[String(n),names.filter(name=>cutCounts.get(name)===n)])]);
+  const choices=['All cutters','Single cutters','Double cutters','Triple cutters'];
   cutters.replaceChildren(...[...groups].map(([value,items],i)=>{
     const option=new Option(choices[i]+' ('+items.length+')',value);
     option.disabled=value!=='all'&&!items.length;
@@ -1157,11 +1158,13 @@ function createSitePicker(annotations,cutters,picker,redraw,initial={}){
   const pair='BsmBI + BsaI';
   function populate(selected){
     const available=groups.get(cutters.value);
-    const options=[new Option(available.length?'All detected ('+available.length+')':'No sites detected','all')];
+    const dense=available.reduce((n,name)=>n+counts.get(name),0)>60;
+    const overview=dense?'Overview · first 60 sites':'All detected ('+available.length+')';
+    const options=[new Option(available.length?overview:'No sites detected','all')];
     if(available.includes('BsmBI')&&available.includes('BsaI'))options.push(new Option(pair,pair));
     for(const name of available){
-      const n=counts.get(name);
-      options.push(new Option(name+' · '+n+(n===1?' site':' sites'),name));
+      const n=cutCounts.get(name),unit=counts.get(name)===n?'site':'cut';
+      options.push(new Option(name+' · '+n+' '+unit+(n===1?'':'s'),name));
     }
     if(available.length)options.push(new Option('Hide sites','none'));
     picker.replaceChildren(...options);
@@ -1176,7 +1179,7 @@ function createSitePicker(annotations,cutters,picker,redraw,initial={}){
     const selected=picker.value==='all'?groups.get(cutters.value):
       picker.value===pair?['BsmBI','BsaI']:[picker.value];
     const visible=new Set(selected);
-    return sites.filter(site=>visible.has(site.enzyme));
+    return sites.filter(site=>visible.has(site.enzyme)).slice(0,60);
   };
 }
 let mapSites=()=>[];
@@ -1199,8 +1202,9 @@ function showMapSiteTooltip(event,node,site){
     $('plasmid-map').querySelectorAll('.is-hovered').forEach(el=>el.classList.remove('is-hovered'));
     $('plasmid-map').querySelectorAll(`[data-site="${site.index}"],[data-site-leader="${site.index}"]`).forEach(el=>el.classList.add('is-hovered'));
     const count=site.siteCount;
+    const summary=site.cutCount?site.cutCount+' predicted cut'+(site.cutCount===1?'':'s'):count+' sites';
     const source=site.annotated?'Record annotation':'Recognition: '+esc(site.motif);
-    tooltip.innerHTML=`<strong>${esc(site.enzyme)} · ${esc(mapSiteRange(site))}</strong><small>${source} · ${site.strand===-1?'Reverse':'Forward'} strand</small><small>${count===1?'Single cutter':count===2?'Double cutter':count+' sites in plasmid'}</small><small>Click to highlight sequence</small>`;
+    tooltip.innerHTML=`<strong>${esc(site.enzyme)} · ${esc(mapSiteRange(site))}</strong><small>${source} · ${site.strand===-1?'Reverse':'Forward'} strand</small><small>${summary}</small><small>Click to highlight sequence</small>`;
     mapTooltipFeature=key;
   }
   tooltip.classList.remove('hidden');positionMapTooltip(event,node);
@@ -1208,6 +1212,11 @@ function showMapSiteTooltip(event,node,site){
 function selectMapSite(site){
   state.selectedFeature=site;$('feature-detail').classList.remove('hidden');
   $('feature-detail').textContent=`${site.enzyme} · ${mapSiteRange(site)} · ${site.annotated?'Record annotation':site.motif} · ${site.strand===-1?'Reverse':'Forward'} strand`;
+  const entry=state.result.restriction_map?.enzymes[site.enzyme];
+  if(entry){
+    const cuts=entry.cuts.join(', ');
+    $('feature-detail').textContent+=' · First bases after cuts (1-based) · '+cuts;
+  }
   $('sequence-start').value=site.start+1;renderSequence();
 }
 function linearMapSvg(result,features,width,textTools,sites,tooltipId='map-tooltip'){
@@ -1790,6 +1799,7 @@ async function openInventoryFragment(part){
 }
 async function openFragmentSequence(id,record=null){
   const token=++fragmentSequenceToken,dialog=$('fragment-sequence-dialog');fragmentSequenceRecord=null;
+  $('fragment-cutters').value='';$('fragment-sequence-gb').hidden=true;$('fragment-restrictions').hidden=true;
   $('fragment-sequence-title').textContent='Sequence';$('fragment-sequence-text').value='';$('fragment-sequence-status').textContent='Loading…';$('fragment-sequence-kind').hidden=true;$('fragment-sequence-copy').disabled=true;
   if(!dialog.open)dialog.showModal();
   try{
@@ -1803,6 +1813,31 @@ function renderFragmentSequence(){
   const kind=$('fragment-sequence-kind').value,sequence=part[kind]||'';$('fragment-sequence-text').value=sequence;
   $('fragment-sequence-text').setAttribute('aria-label',kind==='construct_sequence'?'Construct sequence':'Fragment sequence');
   $('fragment-sequence-status').textContent=fmt(sequence.length,0)+' nt · 5′ → 3′';$('fragment-sequence-copy').disabled=!sequence;
+  const link=$('fragment-sequence-gb');
+  link.href='/api/fragments/'+part.id+'/genbank?kind='+kind;link.hidden=!sequence;
+  const mapping=kind==='construct_sequence'?part.construct_restriction_map:part.restriction_map;
+  $('fragment-restrictions').hidden=!mapping;
+  if(!mapping)return;
+  const picker=$('fragment-enzyme'),filter=$('fragment-cutters');
+  const names=Object.keys(mapping.enzymes).sort(PlasmidFeatures.siteOrder);
+  picker.onchange=()=>{
+    const entry=mapping.enzymes[picker.value];
+    const starts=entry?.starts.map(p=>Math.abs(p)+(p<0?' (−)':' (+)')).join(', ');
+    $('fragment-site-positions').textContent=entry?
+      entry.motif+' · Linear DNA · 1-based\nRecognition starts (strand) · '+starts+'\nFirst bases after cuts · '+entry.cuts.join(', '):'No cutters in this group.';
+  };
+  filter.onchange=()=>{
+    const previous=picker.value;
+    const visible=names.filter(name=>!filter.value||mapping.enzymes[name].cuts.length===Number(filter.value));
+    picker.replaceChildren(...visible.map(name=>{
+      const n=mapping.enzymes[name].cuts.length;
+      return new Option(name+' · '+n+(n===1?' cut':' cuts'),name);
+    }));
+    picker.disabled=!visible.length;
+    if(visible.includes(previous))picker.value=previous;
+    picker.onchange();
+  };
+  filter.onchange();
 }
 async function copyFragmentSequence(){
   const sequence=$('fragment-sequence-text').value,token=fragmentSequenceToken;if(!sequence)return;
@@ -1857,8 +1892,8 @@ function plateEndHtml(end,part){
   return `${overhangHtml(end.overhang)}<small>nt ${platePosition(end.start,end.end)}</small>${part.construct_offset?`<small>Construct ${platePosition(end.construct_start,end.construct_end)}</small>`:''}`;
 }
 function plateSitesHtml(part){
-  if(!part.sites.length)return '<div class="small muted">No restriction sites detected</div>';
-  return `<section class="well-sites" aria-label="Detected restriction sites"><h4>Sites</h4><div class="small muted">Fragment positions · 1-based · 5′→3′</div>${part.sites.map(site=>`<div class="well-site"><div class="well-site-heading"><b>${esc(site.enzyme)}</b><small>${site.strand===1?'Forward':'Reverse'}${site.location?' · '+esc(site.location):''}</small></div><small>Site ${platePosition(site.start,site.end)} · <code>${esc(site.motif)}</code></small><div class="well-site-overhang">${site.overhang?`${overhangHtml(site.overhang)}<small>Overhang ${platePosition(site.overhang_start,site.overhang_end)}</small>`:'<small class="muted">Overhang outside fragment</small>'}</div>${part.construct_offset?`<small class="muted">Construct site ${platePosition(site.construct_start,site.construct_end)}${site.overhang?' · overhang '+platePosition(site.construct_overhang_start,site.construct_overhang_end):''}</small>`:''}</div>`).join('')}</section>`;
+  if(!part.sites.length)return '<div class="small muted">No BsaI, BsmBI, BbsI or HindIII sites. Open Sequence for cutters with 1–3 cuts.</div>';
+  return `<section class="well-sites" aria-label="Detected restriction sites"><h4>Assembly sites</h4><div class="small muted">Open Sequence for cutters with 1–3 cuts. Fragment positions · 1-based · 5′→3′</div>${part.sites.map(site=>`<div class="well-site"><div class="well-site-heading"><b>${esc(site.enzyme)}</b><small>${site.strand===1?'Forward':'Reverse'}${site.location?' · '+esc(site.location):''}</small></div><small>Site ${platePosition(site.start,site.end)} · <code>${esc(site.motif)}</code></small><div class="well-site-overhang">${site.overhang?`${overhangHtml(site.overhang)}<small>Overhang ${platePosition(site.overhang_start,site.overhang_end)}</small>`:'<small class="muted">Overhang outside fragment</small>'}</div>${part.construct_offset?`<small class="muted">Construct site ${platePosition(site.construct_start,site.construct_end)}${site.overhang?' · overhang '+platePosition(site.construct_overhang_start,site.construct_overhang_end):''}</small>`:''}</div>`).join('')}</section>`;
 }
 function renderPlateWellDetails(){
   const plate=state.plateView,well=state.plateWell,part=plate?.fragments.find(f=>f.well===well),target=$('plate-well-details');
@@ -2015,7 +2050,7 @@ function comparisonDetailsHtml(job){
   const tabs=records.length>1?`<div class="compare-record-tabs" role="tablist" aria-label="Records in ${esc(job.path)}">${records.map((record,index)=>`<button role="tab" aria-selected="${index===job.recordIndex}" data-compare-record="${index}" data-compare-job="${job.id}">${esc(record.query_name)}${exactMatchIcon(record.matches?.find(CompareVisuals.matchType))}${record.error?' !':''}</button>`).join('')}</div>`:'';
   if(r.error)return `<div class="compare-inline-body">${tabs}${messages([r.error])}</div>`;
   const matches=r.matches||[],d=r.enzyme_detection||{},modes=d.compatible_assembly_modes||[],detected=['BsaI','BsmBI'].filter(e=>d.site_counts?.[e]).map(e=>`${e}: ${d.site_counts[e]}`).join(' · ');
-  return `<div class="compare-inline-body">${tabs}<div class="compare-inline-heading"><div><h3>Plasmids & assemblies <span class="muted small">(${matches.length})</span></h3><span class="small muted">${esc(r.query_name)} · ${fmt(r.query_length,0)} bp · ${r.query_circular?'Circular':'Linear'}${modes.length?' · '+esc(modes.join(' / ')):''}</span></div><button class="text-button" data-queue-fragments="${job.id}" aria-haspopup="dialog">Fragment matches (${r.fragment_matches?.length||0})</button>${!matches.length&&r.query_coding_analysis?`<button class="text-button" data-queue-translation="${job.id}" aria-haspopup="dialog">Translation</button>`:""}</div><div class="compare-inline-matches">${matches.length?matches.map((match,index)=>`<button class="compare-inline-candidate" data-queue-candidate="${job.id}" data-queue-candidate-index="${index}" data-queue-record="${job.recordIndex}" aria-haspopup="dialog" aria-controls="compare-detail-dialog" title="${esc((match.aliases||[]).map(a=>a.source+': '+a.name).join(' · '))}"><span class="compare-inline-name"><b>${esc(match.name)}${exactMatchIcon(match)}</b><small>${esc(match.source||'Library assembly')} · ${fmt(match.reference_length,0)} bp${match.assembly_enzymes?.length?' · '+esc(match.assembly_enzymes.join(' / ')):''}</small>${comparisonWorksheetAliases(match)}</span>${comparisonIdentityHtml(match)}</button>`).join(''):'<span class="small muted">No assembly candidates</span>'}</div><details class="compare-search-details"><summary class="small muted">Search details</summary><p class="small muted">${esc(r.note||'')}</p>${detected?`<p class="small muted">Sites · ${esc(detected)}</p>`:''}<pre class="sequence-view">${esc(JSON.stringify({sources:r.source_counts,candidates:r.candidate_count,inferred:r.inferred_count,assembly_search:r.search,fragment_search:r.fragment_search},null,2))}</pre></details></div>`;
+  return `<div class="compare-inline-body">${tabs}<div class="compare-inline-heading"><div><h3>Plasmids & assemblies <span class="muted small">(${matches.length})</span></h3><span class="small muted">${esc(r.query_name)} · ${fmt(r.query_length,0)} bp · ${r.query_circular?'Circular':'Linear'}${modes.length?' · '+esc(modes.join(' / ')):''}</span></div>${r.query_restriction_map?`<button class="text-button" data-query-map="${job.id}" aria-haspopup="dialog">Restriction map</button>`:''}<button class="text-button" data-queue-fragments="${job.id}" aria-haspopup="dialog">Fragment matches (${r.fragment_matches?.length||0})</button>${!matches.length&&r.query_coding_analysis?`<button class="text-button" data-queue-translation="${job.id}" aria-haspopup="dialog">Translation</button>`:""}</div><div class="compare-inline-matches">${matches.length?matches.map((match,index)=>`<button class="compare-inline-candidate" data-queue-candidate="${job.id}" data-queue-candidate-index="${index}" data-queue-record="${job.recordIndex}" aria-haspopup="dialog" aria-controls="compare-detail-dialog" title="${esc((match.aliases||[]).map(a=>a.source+': '+a.name).join(' · '))}"><span class="compare-inline-name"><b>${esc(match.name)}${exactMatchIcon(match)}</b><small>${esc(match.source||'Library assembly')} · ${fmt(match.reference_length,0)} bp${match.assembly_enzymes?.length?' · '+esc(match.assembly_enzymes.join(' / ')):''}</small>${comparisonWorksheetAliases(match)}</span>${comparisonIdentityHtml(match)}</button>`).join(''):'<span class="small muted">No assembly candidates</span>'}</div><details class="compare-search-details"><summary class="small muted">Search details</summary><p class="small muted">${esc(r.note||'')}</p>${detected?`<p class="small muted">Sites · ${esc(detected)}</p>`:''}<pre class="sequence-view">${esc(JSON.stringify({sources:r.source_counts,candidates:r.candidate_count,inferred:r.inferred_count,assembly_search:r.search,fragment_search:r.fragment_search},null,2))}</pre></details></div>`;
 }
 function comparisonQueue(){
   window.JunctionSandbox?.schedule();
@@ -2037,6 +2072,12 @@ function comparisonQueue(){
   });
   $('compare-queue-body').querySelectorAll('[data-compare-open]').forEach(button=>button.onclick=()=>{const id=Number(button.dataset.compareOpen);toggleFile(id);$('compare-queue-body').querySelector(`[data-compare-open="${id}"]`)?.focus({preventScroll:true});});
   $('compare-queue-body').querySelectorAll('[data-compare-record]').forEach(button=>button.onclick=()=>{const job=compareJobs.find(j=>j.id===Number(button.dataset.compareJob));job.recordIndex=Number(button.dataset.compareRecord);job.candidateIndex=0;compareActiveId=job.id;comparisonQueue();$('compare-queue-body').querySelector(`[data-compare-job="${job.id}"][data-compare-record="${job.recordIndex}"]`)?.focus({preventScroll:true});});
+  $('compare-queue-body').querySelectorAll('[data-query-map]').forEach(button=>button.onclick=()=>{
+    const job=compareJobs.find(j=>j.id===Number(button.dataset.queryMap));
+    const r=compareRecords(job)[job.recordIndex||0];
+    viewSequenceRecord(async()=>({name:r.query_name,sequence:r.query_sequence,circular:r.query_circular,
+      features:r.query_features,restriction_map:r.query_restriction_map,viewerTitle:'Comparison query'}));
+  });
   $('compare-queue-body').querySelectorAll('[data-queue-candidate]').forEach(button=>button.onclick=()=>{const id=Number(button.dataset.queueCandidate),job=compareJobs.find(j=>j.id===id);if(!job)return;compareActiveId=id;job.recordIndex=Number(button.dataset.queueRecord);openComparisonPopup(id,Number(button.dataset.queueCandidateIndex));});
   $('compare-queue-body').querySelectorAll('[data-queue-fragments]').forEach(button=>button.onclick=()=>{const job=compareJobs.find(j=>j.id===Number(button.dataset.queueFragments));if(!job)return;compareActiveId=job.id;openComparisonPopup(job.id,job.candidateIndex||0,'fragments');});
   $('compare-queue-body').querySelectorAll('[data-queue-translation]').forEach(button=>button.onclick=()=>openComparisonPopup(Number(button.dataset.queueTranslation),0,'translation'));

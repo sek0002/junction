@@ -10,7 +10,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from . import database as store
+from . import database as store, restrictions
 from .auth import user_id
 from .version import VERSION
 
@@ -387,6 +387,10 @@ def resolve_inventory(db,data,identifier):
                 recipe={'backbone_template':True} if item['backbone_template'] else {}
                 row_id=db.execute('INSERT INTO plasmids(name,sequence,circular,features,notes,stock_ng_ul,plate_id,well,recipe,folder_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
                     (name,sequence,item['circular'],encode(item['features']),item['notes'],item['stock_ng_ul'],plate,well,encode(recipe),store.ensure_plasmid_folder(db,item['folder_name']) if item.get('folder_name') else None)).lastrowid
+            if kind == 'fragments':
+                restrictions.cache_fragment(db, sequence, item['construct_sequence'])
+            else:
+                restrictions.cache(db, sequence, item['circular'])
             mapping[item['id']]=row_id
     return maps['fragments'],maps['plasmids']
 

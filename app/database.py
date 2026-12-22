@@ -8,6 +8,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+from . import restrictions
+
 read_only = ContextVar('junction_read_only', default=False)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,6 +111,8 @@ def initialize():
             db.execute('ALTER TABLE plasmids ADD COLUMN folder_id INTEGER REFERENCES plasmid_folders(id) ON DELETE SET NULL')
         db.execute('CREATE INDEX IF NOT EXISTS plasmids_by_folder ON plasmids(folder_id)')
 
+        restrictions.initialize(db)
+
     from .auth import initialize as initialize_auth
     initialize_auth()
 
@@ -166,7 +170,7 @@ def save_plasmid(name, sequence, features=None, recipe=None, notes='', source_id
             (name,sequence,features,recipe,notes,source_id,circular,folder_id) VALUES(?,?,?,?,?,?,?,?)''',
             (name, sequence, json.dumps(features or []), json.dumps(recipe or {}), notes, source_id, int(circular),folder_id))
         if not inserted.rowcount:check_plasmid_write(db,name,sequence)
-        saved=db.execute('SELECT id,recipe,features FROM plasmids WHERE name=? AND sequence=?', (name,sequence)).fetchone()
+        saved=db.execute('SELECT id,recipe,features,circular FROM plasmids WHERE name=? AND sequence=?', (name,sequence)).fetchone()
         if merge_annotations and features:
             # An annotated re-upload enriches the same record without losing its
             # assembly metadata or letting a later FASTA upload clear features.
@@ -189,6 +193,7 @@ def save_plasmid(name, sequence, features=None, recipe=None, notes='', source_id
             db.execute('UPDATE plasmids SET recipe=?,circular=? WHERE id=?',
                 (json.dumps(metadata),int(circular),saved['id']))
         if folder_id is not None:db.execute('UPDATE plasmids SET folder_id=? WHERE id=?',(folder_id,saved['id']))
+        restrictions.cache(db, sequence, circular if topology_override or backbone_enzymes is not None else saved['circular'])
         return saved['id']
 
 
@@ -201,10 +206,11 @@ def ensure_plasmid_folder(db,name):
 
 def update_plasmid_settings(plasmid_id, circular, backbone_enzymes=None, name=None):
     with connection() as db:
-        saved=db.execute('SELECT recipe FROM plasmids WHERE id=?',(plasmid_id,)).fetchone()
+        saved=db.execute('SELECT recipe,sequence FROM plasmids WHERE id=?',(plasmid_id,)).fetchone()
         if saved is None:
             raise ValueError('Plasmid not found.')
         metadata=json.loads(saved['recipe'])
+        restrictions.cache(db, saved['sequence'], circular)
         if backbone_enzymes:
             if not circular:
                 raise ValueError('A backbone template must be circular.')

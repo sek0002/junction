@@ -22,6 +22,7 @@
     const context=fusion.left_overhang&&fusion.right_overhang?` · ${node.kind==='placeholder'?'Context · ':''}5′ ${fusion.left_overhang} / 3′ ${fusion.right_overhang}`:'';
     return {viewerTitle:node.kind==='placeholder'?'Insert':'Fragment',name:entry.name+(entry.reverse?' · RC':''),sequence,length,circular:false,enzyme,
       gc:100*(sequence.match(/[GC]/g)||[]).length/length,features,
+      restriction_map:node.restriction_map,
       restriction_sites:node.sites||node.digest?.all_sites||node.digest?.sites||[],
       viewSummary:(node.kind==='placeholder'?'Insert':'Fragment')+' · '+length+' nt'+context};
   }

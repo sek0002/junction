@@ -4,6 +4,7 @@ from datetime import datetime,timezone
 from openpyxl import Workbook
 from openpyxl.styles import PatternFill,Font
 
+from . import restrictions
 from .exports import _format_sheet,_safe_cell
 from .plate_labels import label_workbook_plates
 from .comparison_metrics import AT_DELETION_POLICY
@@ -102,5 +103,15 @@ def comparison_workbook(records,scope):
     for sheet,columns in ((results,(8,9,21,22,23,24)),(fragments,(10,11,12,13))):
         for col in columns:
             for row in range(2,sheet.max_row+1):sheet.cell(row,col).number_format='0.0000'
+    sites = None
+    for record, _ in chosen:
+        for values in restrictions.restriction_rows(record.get('query_restriction_map')):
+            if sites is None:
+                sites = wb.create_sheet('Restriction sites')
+                sites.append(['File','Record','Topology',*restrictions.HEADERS])
+            append(sites, [record.get('filename',''), record.get('query_name',''),
+                           'Circular' if record.get('query_circular') else 'Linear', *values])
+    if sites is not None:
+        _format_sheet(sites,[28,28,14,18,9,24,26,26,30],paper='A3')
     label_workbook_plates(wb)
     output=io.BytesIO();wb.save(output);return output.getvalue()

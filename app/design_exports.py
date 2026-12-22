@@ -2,6 +2,8 @@
 import csv
 import io
 
+from . import restrictions
+
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
@@ -19,6 +21,9 @@ def fragment_rows(result):
         row['right_adapter_enzyme'] if row['include_re_sites'] else '',
         row['left_re_site'], row['right_re_site'], row['five_prime_sequence'], row['three_prime_sequence'],
         row['include_re_sites'], row['source_start'] + 1, row['source_end'], row.get('output_orientation','Forward')])) for row in result['generated']]
+    for exported, row in zip(rows, result['generated']):
+        exported['Full sequence cutters (1–3 cuts)'] = restrictions.summary(
+            restrictions.restriction_map(row['full_sequence']))
     if result.get('bsmbi_override'):
         for exported in rows:
             exported['BsmBI override'] = 'Internal sites preserved by confirmation; BsmBI digestion cuts these sites.'
@@ -35,6 +40,8 @@ def assembly_rows(result):
     return [{'Name': row['name'], 'Length bp': row['length'], 'Circular': row['circular'],
              'GC %': round(row['gc'], 2), 'Target sequence': row['sequence'],
              'Output orientation': row.get('output_orientation','Forward'),
+             'Cutters (1–3 cuts)': restrictions.summary(
+                 restrictions.restriction_map(row['sequence'], row['circular'])),
              'Fragment order': ' → '.join(feature['label'] for feature in row['features']
                                           if feature.get('source') in ('fragment','retained_backbone'))}
             for row in result.get('assemblies', [])]

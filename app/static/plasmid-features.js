@@ -60,6 +60,21 @@
     return {...parts[0],enzyme:known||label,annotated:true};
   }
   function previewAnnotations(record){
+    // A completed scan is authoritative. Preset and imported features must
+    // not reintroduce enzymes excluded by the one-to-three-cut filter.
+    if(record.restriction_map){
+      const sites=[];
+      for(const [enzyme,entry] of Object.entries(record.restriction_map.enzymes)){
+        const cutCount=entry.cuts?.length;
+        if(!cutCount||cutCount>3)continue;
+        for(const position of entry.starts){
+          const start=Math.abs(position)-1,end=start+entry.size;
+          sites.push({enzyme,start,end,strand:position<0?-1:1,motif:entry.motif,cutCount,
+            wraps_origin:end>record.sequence.length});
+        }
+      }
+      return sites.sort((a,b)=>siteOrder(a.enzyme,b.enzyme)||a.start-b.start);
+    }
     const sites=[...(record.restriction_sites||[])];
     const key=s=>s.enzyme.toLowerCase()+':'+s.start;
     const seen=new Set(sites.filter(s=>s?.enzyme).map(key));

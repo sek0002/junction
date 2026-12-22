@@ -60,15 +60,15 @@ test('Design previews reuse the map read-only and restore the original assembly 
   assert.equal(f.node('plasmid-view-context').textContent,'');
 });
 
-function pickerFixture(names,initial){
+function pickerFixture(names,initial,record){
   const select=()=>({replaceChildren(...options){this.options=options;},change(value){this.value=value;this.onchange();}});
   const cutters=select(),picker=select();
   const Option=class{constructor(text,value){this.text=text;this.value=value;}};
   const context=vm.createContext({Option,PlasmidFeatures:require('../app/static/plasmid-features.js')});
   vm.runInContext(source.slice(source.indexOf('function createSitePicker('),source.indexOf('let mapSites=')),context);
   const rows=names.map(enzyme=>Object.freeze({enzyme}));
-  const selected=context.createSitePicker(rows,cutters,picker,()=>{},initial);
-  return {cutters,picker,annotations:context.PlasmidFeatures.previewAnnotations,values:()=>picker.options.map(o=>o.value),indices:()=>Array.from(selected(),s=>s.index)};
+  const selected=context.createSitePicker(record?context.PlasmidFeatures.previewAnnotations(record):rows,cutters,picker,()=>{},initial);
+  return {cutters,picker,selected,annotations:context.PlasmidFeatures.previewAnnotations,values:()=>picker.options.map(o=>o.value),indices:()=>Array.from(selected(),s=>s.index)};
 }
 test('preview picker lists detected names, exact counts and original marker indices',()=>{
   const f=pickerFixture(['Zulu','Beta','Alpha','Zulu','Beta','Zulu','Delta']);
@@ -131,4 +131,30 @@ test('reopening before the queued close event keeps the original draft and filte
   assert.equal(f.state.result,draft);
   assert.equal(f.node('map-site-filter').value,'Delta');
   assert.equal(f.node('map-cutter-filter').value,'2');
+});
+
+test('Biopython maps filter by cuts independently of site count and ignore excluded annotations',()=>{
+  const record={sequence:'A'.repeat(100),restriction_sites:[{enzyme:'Excluded',start:0}],restriction_map:{enzymes:{
+    BsaI:{motif:'GGTCTC',size:6,starts:[-5,98],cuts:[8,92]},
+    BcgI:{motif:'CGANNNNNNTGC',size:12,starts:[30],cuts:[20,54]},
+    EcoRI:{motif:'GAATTC',size:6,starts:[5,12,80],cuts:[6,13,81]},
+    BamHI:{motif:'GGATCC',size:6,starts:[32],cuts:[33]},
+    Unknown:{motif:'A',size:1,starts:[1],cuts:null},
+    Frequent:{motif:'A',size:1,starts:[1,2,3,4],cuts:[1,2,3,4]}
+  }}};
+  const f=pickerFixture([],{},record);
+  assert.equal(f.selected().length,7);
+  f.cutters.change('1');
+  assert.deepEqual(f.values(),['all','BamHI','none']);
+  f.cutters.change('2');
+  assert.deepEqual(f.values(),['all','BsaI','BcgI','none']);
+  f.picker.change('BsaI');
+  const [reverse,wrapped]=f.selected();
+  assert.equal(reverse.strand,-1);
+  assert.equal(reverse.start,4);
+  assert.equal(wrapped.wraps_origin,true);
+  assert.equal(wrapped.end,103);
+  f.cutters.change('3');
+  assert.deepEqual(f.values(),['all','EcoRI','none']);
+  assert.equal(f.selected()[0].cutCount,3);
 });
