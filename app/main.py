@@ -21,10 +21,11 @@ from pydantic import BaseModel, Field, field_validator
 from . import database as store
 from .plasmid_library import router as plasmid_library_router
 from .version import VERSION
+from .messages import router as messages_router
 from .auth import AuthMiddleware, router as auth_router, user_id, check_plasmid_write
 from .workspace import router as workspace_router, begin_comparison, finish_comparison
 from .workbenches import router as workbench_router
-from .worksheets import router as worksheet_router
+from .worksheets import router as worksheet_router, parent as worksheet_parent
 from .design import router as design_router
 from .custom_uploads import router as custom_upload_router
 from .mrna import router as mrna_router
@@ -136,12 +137,19 @@ def seed_examples():
 @asynccontextmanager
 async def lifespan(app):
     seed_examples()
+    # Prepare lazy schemas before read-only views can be the first request.
+    from . import assembly_export, mrna
+    with store.connection() as db:
+        assembly_export.initialize(db)
+    mrna.initialize_presets()
+    mrna.initialize()
     yield
 
 
 app = FastAPI(title='Junction — Golden Gate workbench',version=VERSION,lifespan=lifespan)
 app.add_middleware(AuthMiddleware)
 app.include_router(auth_router)
+app.include_router(messages_router)
 app.include_router(workspace_router)
 app.include_router(workbench_router)
 app.include_router(worksheet_router)
@@ -682,7 +690,7 @@ def reaction_plan(parts,settings):
         'molecular_weight_g_mol_per_bp':660}
 
 
-def build(payload):
+def _assembly_product(payload, get_fragment, get_plasmid):
     ids=([payload.starter_fragment_id] if payload.starter_fragment_id else [])+payload.fragment_ids
     if payload.backbone_id and payload.starter_fragment_id:
         raise HTTPException(422,'Choose either a circular plasmid or a backbone fragment.')
@@ -690,22 +698,27 @@ def build(payload):
         raise HTTPException(422,'A fragment cannot be selected twice in one assembly.')
     ps=[]
     for i in ids:
-        p=store.get_fragment(i)
+        p=get_fragment(i)
         if not p:raise HTTPException(404,f'Fragment {i} not found.')
         ps.append(p)
-    backbone=store.get_plasmid(payload.backbone_id) if payload.backbone_id else None
+    backbone=get_plasmid(payload.backbone_id) if payload.backbone_id else None
     if payload.backbone_id and not backbone:raise HTTPException(404,'Backbone not found.')
     if backbone and not backbone['circular']:raise HTTPException(422,'A backbone plasmid must be circular.')
     if not backbone and not ps:
         raise HTTPException(422,'Select at least one fragment or a backbone plasmid.')
     circular=True if payload.circular is None and (backbone or payload.starter_fragment_id) else payload.circular
     try:
-        derived,nested_physical,nested,stages=prepare_nested(ps,[group.model_dump() for group in payload.nested_assemblies],payload.enzyme,store.get_fragment)
+        derived,nested_physical,nested,stages=prepare_nested(ps,[group.model_dump() for group in payload.nested_assemblies],payload.enzyme,get_fragment)
     except ValueError as error:
         raise HTTPException(422,str(error))
     result=assemble(derived,payload.enzyme,backbone=backbone,slot_id=payload.slot_id,circular=circular)
     annotate_nested(result,nested)
     result['name']=payload.name
+    return result, backbone, nested_physical, stages
+
+
+def build(payload):
+    result, backbone, nested_physical, stages = _assembly_product(payload, store.get_fragment, store.get_plasmid)
     result['backbone_template']=backbone_template_info(result['sequence'],result['circular'],not result['errors'])
     physical=([backbone | {'id':'plasmid:'+str(backbone['id']), 'physical_length':len(backbone['sequence']), 'role':'backbone'}] if backbone else [])+[
         part | {'role':'backbone' if part.get('source_fragment_id',part['id'])==payload.starter_fragment_id else 'insert'} for part in nested_physical]
@@ -780,10 +793,67 @@ def active_build_list():
 def get_build_list():
     with store.connection() as db:
         removed=db.execute('SELECT id FROM build_list WHERE user_id=? AND removed_at IS NOT NULL ORDER BY removed_at DESC,id DESC LIMIT 1',(user_id(),)).fetchone()
-    items=active_build_list()
+    return build_list_response(active_build_list(), removed['id'] if removed else None)
+
+
+def build_list_response(items, removed_id):
     headers,rows,metadata,plates=matrix_data(build_sections(items))
-    return {'items':items,'last_removed_id':removed['id'] if removed else None,
+    return {'items':items,'last_removed_id':removed_id,
         'export':{'headers':headers,'rows':rows,'metadata_headers':META_HEADERS,'metadata':metadata,'plates':list(plates.values())}}
+
+
+
+@app.get('/api/view/snapshot')
+def view_snapshot(workbench: str | None = None, sheet: str | None = None):
+    """Preview a saved page without restoring it into the other user's workspace."""
+    from . import worksheets, workbenches
+    if not store.read_only.get():
+        raise HTTPException(403, 'Use the admin read-only view.')
+    result = {}
+    with store.connection() as db:
+        if workbench:
+            record = workbenches.owned(db, workbench)
+            data = json.loads(record['payload'])
+            items = data.get('worksheets', [])
+            result['bench'] = workbenches.summary(record)
+            result['sheets'] = [{k: v for k, v in item.items() if k != 'snapshot'} for item in items]
+            result['active'] = data.get('worksheet_active', {})
+            if sheet:
+                item = next((item for item in items if item['id'] == sheet), None)
+                if not item:
+                    raise HTTPException(404, 'Worksheet unavailable.')
+                page = item['snapshot']
+                scope = item['scope']
+                data['workspace'].update({k: v for k, v in page['workspace'].items() if k in worksheets.KEYS[scope]})
+                if scope == 'build':
+                    data['builds'] = page['builds']
+                if scope == 'compare':
+                    data['comparisons'] = page['comparisons']
+                result['active'][scope] = sheet
+                data['inventory'] = {kind: data['inventory'][kind] + page['inventory'][kind]
+                                     for kind in ('fragments', 'plasmids')}
+        elif sheet:
+            record = worksheets.owned(db, sheet)
+            if record['workbench_id'] != worksheets.parent(db):
+                raise HTTPException(404, 'Worksheet unavailable.')
+            data = json.loads(record['payload'])
+            result.update(scope=record['scope'], active={record['scope']: sheet})
+        else:
+            raise HTTPException(422, 'Choose a saved item.')
+        # Opening an imported snapshot normally creates or maps inventory records.
+        # Never resolve a foreign identifier silently against an unrelated local row.
+        for kind in ('fragments', 'plasmids'):
+            for part in data['inventory'][kind]:
+                row = db.execute(f'SELECT name,sequence FROM {kind} WHERE id=?', (part['id'],)).fetchone()
+                if not row or row['name'] != part['name'] or row['sequence'] != part['sequence']:
+                    raise HTTPException(409, 'This snapshot needs an inventory import before it can be viewed.')
+    result['workspace'] = data['workspace']
+    if workbench or record['scope'] == 'build':
+        items = [build_list_item(dict(item, request=json.dumps(item['request']))) for item in data['builds']]
+        result['builds'] = build_list_response(items, None)
+    if workbench or record['scope'] == 'compare':
+        result['comparisons'] = {'items': data['comparisons']}
+    return result
 
 
 def checked_build_request(payload):
@@ -1134,7 +1204,61 @@ def recipes():
     return result
 
 
-def comparison_references():
+def worksheet_comparison_references(db, inventory):
+    """Read saved products in this workbench without opening or importing worksheets."""
+    rows = db.execute(
+        "SELECT id,name,payload FROM saved_worksheets WHERE user_id=? AND workbench_id IS ? "
+        "AND scope='build' AND archived_at IS NULL ORDER BY updated_at DESC,id",
+        (user_id(), worksheet_parent(db)))
+    for row in rows:
+        try:
+            snapshot = json.loads(row['payload'])
+            fragments = {item['id']: item for item in snapshot['inventory']['fragments']}
+            plasmids = {item['id']: item for item in snapshot['inventory']['plasmids']}
+            requests = [('draft', snapshot['workspace'].get('draft'))]
+            requests.extend((item['id'], item['request']) for item in snapshot['builds'])
+        except (ValueError, KeyError, TypeError):
+            continue
+        seen = set()
+        for key, request in requests:
+            if not request:
+                continue
+            try:
+                payload = AssemblyRequest.model_validate(request)
+                signature = payload.model_dump_json(exclude={'settings', 'name_mode', 'save_as_backbone'})
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                result, _, _, _ = _assembly_product(payload, fragments.get, plasmids.get)
+            except (ValueError, HTTPException, KeyError):
+                continue
+            if not result['valid']:
+                continue
+            # Imported worksheets can use the same IDs as unrelated local fragments.
+            # Never label their nested rows with the local fragment's location.
+            for feature in result['features']:
+                if feature.get('source') not in ('fragment', 'nested_fragment'):
+                    continue
+                part = fragments[feature['fragment_id']]
+                feature['plate_id'] = part.get('plate_id', '')
+                feature['well'] = part.get('well', '')
+                for field in ('fragment_id', 'parent_fragment_id'):
+                    if field not in feature:
+                        continue
+                    identifier = feature[field]
+                    saved, live = fragments[identifier], inventory.get(identifier, {})
+                    if any(saved.get(k) != live.get(k) for k in ('name', 'sequence', 'plate_id', 'well')):
+                        feature[field] = f"worksheet:{row['id']}:{identifier}"
+            name = row['name']
+            if payload.name not in (name, 'New assembly', 'Golden Gate assembly'):
+                name += ' · ' + payload.name
+            yield {'id': f"worksheet:{row['id']}:{key}", 'name': name, 'source': 'Assembly worksheet',
+                   'sequence': result['sequence'], 'features': result['features'], 'circular': result['circular'],
+                   'parts': [f['label'] for f in result['features'] if f.get('source') in ('retained_backbone', 'fragment')],
+                   'assembly_enzymes': [payload.enzyme]}
+
+
+def comparison_references(fragments=None):
     references=[dict(p,source='saved plasmid',assembly_enzymes=[p['recipe']['enzyme']] if p.get('recipe',{}).get('enzyme') in MODES else []) for p in store.plasmids()]
     with store.connection() as db:
         queued=[dict(row) for row in db.execute('SELECT id,request FROM build_list WHERE user_id=? AND removed_at IS NULL ORDER BY id',(user_id(),))]
@@ -1152,6 +1276,10 @@ def comparison_references():
                     'assembly_enzymes':[request['enzyme']]})
         except (ValueError,HTTPException,KeyError):
             continue
+    if fragments is None:
+        fragments = store.fragments()
+    with store.connection() as db:
+        references.extend(worksheet_comparison_references(db, {p['id']: p for p in fragments}))
     return references
 
 
@@ -1176,8 +1304,9 @@ async def compare(file:UploadFile=File(...),enzyme:Literal['auto','BsaI','BsmBI'
         records=parse_comparison_file(content.decode('utf-8-sig'),file.filename or 'query.gb')
         if not records:raise ValueError('No sequence records found.')
         if len(records)>100:raise ValueError('A file may contain at most 100 sequence records.')
-        references=await run_in_threadpool(comparison_references)
-        fragments=store.fragments();results=[]
+        fragments=await run_in_threadpool(store.fragments)
+        references=await run_in_threadpool(comparison_references, fragments)
+        results=[]
         for record in records:
             try:
                 if record.get('error'):raise ValueError(record['error'])

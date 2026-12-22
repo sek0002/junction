@@ -24,6 +24,94 @@ def cassette(left='CACC',right='CTCG',reverse='GAGACG',forward='CGTCTC'):
 
 
 class NestedAssemblyTests(unittest.TestCase):
+    def compare_saved(self, sequence, client=None):
+        response = (client or self.client).post('/api/compare?infer=false',
+            files={'file': ('saved.fa', '>Nested\n' + sequence, 'text/plain')})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_compare_saved_worksheet_draft_after_switch_and_archive(self):
+        request = self.request('separate')
+        seq = self.preview(request)['sequence']
+        saved = self.client.put('/api/workspace', json={'data': {'view': 'build', 'draft': request}})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertNotIn('Assembly worksheet', self.compare_saved(seq)['source_counts'])
+        sheet = self.client.post('/api/worksheets', json={'scope': 'build', 'name': 'Saved draft'}).json()
+        for switch in (False, True):
+            if switch:
+                self.assertEqual(self.client.post('/api/worksheets/new', json={'scope': 'build'}).status_code, 200)
+            match = self.compare_saved(seq)['matches'][0]
+            self.assertTrue(match['exact'])
+            self.assertEqual(match['source'], 'Assembly worksheet')
+            self.assertIn('Saved draft', match['name'])
+            self.assertEqual([h['name'] for h in match['nested_matches']], ['Parent', 'Child'])
+            self.assertEqual(self.client.get('/api/build-list').json()['items'], [])
+        self.assertEqual(self.client.delete('/api/worksheets/' + sheet['id']).status_code, 200)
+        self.assertNotIn('Assembly worksheet', self.compare_saved(seq)['source_counts'])
+
+    def test_compare_worksheet_list_uses_saved_inventory_and_preserves_aliases(self):
+        from app import database as store
+        request = self.request()
+        seq = self.preview(request)['sequence']
+        self.assertEqual(self.client.post('/api/build-list', json=request).status_code, 200)
+        self.assertEqual(self.client.post('/api/worksheets', json={'scope': 'build', 'name': 'List'}).status_code, 200)
+        initial = self.compare_saved(seq)
+        exact = [m for m in initial['matches'] if m['exact']]
+        self.assertEqual(len(exact), 1)
+        self.assertEqual({a['source'] for a in exact[0]['aliases']}, {'Build list', 'Assembly worksheet'})
+        self.assertEqual(self.client.post('/api/worksheets/new', json={'scope': 'build'}).status_code, 200)
+        with store.connection() as db:
+            db.execute("UPDATE fragments SET name='Different',well='H12',sequence=? WHERE id=?",
+                       (self.tail, self.ids['Child']))
+        record = self.compare_saved(seq)
+        self.assertNotIn('Build list', record['source_counts'])
+        match = record['matches'][0]
+        self.assertTrue(match['exact'])
+        child = match['nested_matches'][1]
+        self.assertEqual((child['name'], child['plate_id'], child['well']), ('Child', 'nested', 'A2'))
+        self.assertNotEqual(child['id'], self.ids['Child'])
+        self.assertEqual(store.get_fragment(self.ids['Child'])['name'], 'Different')
+
+    def test_compare_worksheets_private_to_user_and_current_workbench(self):
+        request = self.request()
+        seq = self.preview(request)['sequence']
+        self.client.put('/api/workspace', json={'data': {'view': 'build', 'draft': request}})
+        self.assertEqual(self.client.post('/api/worksheets', json={'scope': 'build', 'name': 'Private'}).status_code, 200)
+        self.client.post('/api/auth/users', json={'username': 'other', 'pin': '123456'})
+        with TestClient(app) as other:
+            login = other.post('/api/auth/login', json={'username': 'other', 'pin': '123456'})
+            self.assertEqual(login.status_code, 200)
+            self.assertNotIn('Assembly worksheet', self.compare_saved(seq, other)['source_counts'])
+        self.assertEqual(self.client.post('/api/workbenches', json={'name': 'My bench'}).status_code, 200)
+        self.assertEqual(self.compare_saved(seq)['source_counts']['Assembly worksheet'], 1)
+        self.assertEqual(self.client.post('/api/workbenches/new', json={'discard_unsaved': True}).status_code, 200)
+        self.assertNotIn('Assembly worksheet', self.compare_saved(seq)['source_counts'])
+
+    def test_compare_nested_saved_plasmid_and_build_list(self):
+        for mode, endpoint in [('separate', '/api/build-list'), ('together', '/api/assemblies')]:
+            request = self.request(mode) | {'name': 'Nested ' + mode}
+            sequence = self.preview(request)['sequence']
+            response = self.client.post(endpoint, json=request)
+            self.assertEqual(response.status_code, 200, response.text)
+            result = self.client.post('/api/compare', params={'enzyme': request['enzyme'], 'infer': False},
+                files={'file': ('nested.fa', '>nested\n' + sequence, 'text/plain')})
+            self.assertEqual(result.status_code, 200, result.text)
+            record = result.json()
+            best = record['matches'][0]
+            self.assertTrue(best['exact'])
+            expected_source = 'Build list' if mode == 'separate' else 'saved plasmid'
+            self.assertEqual(best['source'], expected_source)
+            path = next(p for p in best['assembly_paths'] if p['source'] == expected_source)
+            self.assertEqual(path['parts'], ['Parent', 'Child', 'Tail'])
+            self.assertEqual(path['part_parents'], [None, 'Parent', None])
+            self.assertEqual([hit['name'] for hit in record['fragment_matches']], ['Parent', 'Child', 'Tail'])
+            self.assertEqual(record['fragment_search']['matched_fragments'], 3)
+            nested = best['nested_matches']
+            self.assertEqual([h['name'] for h in nested], ['Parent', 'Child'])
+            self.assertTrue(all(h['exact'] for h in nested))
+            self.assertEqual(nested[1]['parent_fragment_id'], self.ids['Parent'])
+            self.assertEqual(nested[1]['plate_id'], 'nested')
+
     def test_export_metadata_retains_nested_inputs_without_unrelated_library_stocks(self):
         self.upload([('Unrelated stock',self.child),('Child',self.child)],plate='UNUSED-PLATE')
         for mode in ('together','separate'):

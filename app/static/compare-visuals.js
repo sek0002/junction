@@ -9,6 +9,17 @@
     return job.status==='Done'&&records.length>0&&records.every(record=>!record.error&&record.matches?.some(matchType))?'adjusted':null;
   }
   const adjustmentFields=['adjusted_identity','adjusted_reference_coverage','adjusted_query_coverage','excluded_at_deletion_bp','excluded_at_deletion_events','excluded_at_deletion_spans','at_deletion_policy'];
+  // The file summary uses the closest reference. The popup follows the selected one.
+  function fragmentRows(record,match){
+    const hits=record.fragment_matches||[];
+    if(!match)return hits;
+    const nested=match.nested_matches||[];
+    if(!nested.length&&!hits.some(hit=>hit.nested))return hits;
+    const ids=new Set(nested.map(hit=>hit.id));
+    const library=hits.filter(hit=>!hit.nested).concat(record.fragment_search?.replaced_matches||[]);
+    return nested.concat(library.filter(hit=>!ids.has(hit.id)))
+      .sort((a,b)=>a.query_spans[0][0]-b.query_spans[0][0]||b.reference_length-a.reference_length);
+  }
   function exportRecords(jobs,selection,scope){
     const fields=(object,keys)=>Object.fromEntries(keys.filter(key=>object[key]!==undefined).map(key=>[key,object[key]]));
     const output=[];
@@ -52,5 +63,5 @@
     if(!match?.excluded_at_deletion_bp)return coveragePercent(match);
     return `<span class="compare-percentage-pair"><span>${coveragePercent(match)}<small>Adjusted coverage</small></span><span>${coveragePercent(match,false)}<small>True coverage</small></span></span>`;
   }
-  const api={perfect,filePerfect,matchType,fileMatchType,exportRecords,identity,percent,coverage,coveragePercent,coverageHue,identityHue,identityHtml,coverageHtml};if(typeof module==='object'&&module.exports)module.exports=api;else root.CompareVisuals=api;
+  const api={fragmentRows,perfect,filePerfect,matchType,fileMatchType,exportRecords,identity,percent,coverage,coveragePercent,coverageHue,identityHue,identityHtml,coverageHtml};if(typeof module==='object'&&module.exports)module.exports=api;else root.CompareVisuals=api;
 })(typeof window==='object'?window:globalThis);

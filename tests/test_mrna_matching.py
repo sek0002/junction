@@ -56,17 +56,37 @@ def metric(sequence,params):
 
 
 class MatchingTests(unittest.TestCase):
-    def test_boundaries_are_required(self):
-        for change in ({'mode':'compare'},{'records':batch_fixture()['records'][:1]},
-                       {'records':[{'name':'Plain A','sequence':'ATGGCTTAA'},{'name':'Plain B','sequence':'ATGGCCTAA'}]}):
+    def test_matching_requires_design_mode_and_two_records(self):
+        for change in ({'mode':'compare'},{'records':batch_fixture()['records'][:1]}):
             with self.assertRaises(ValidationError):Batch(**(batch_fixture()|change))
 
     def test_subset_can_exclude_plain_inputs_and_reject_invalid_selection(self):
         batch=batch_fixture();batch['records'].append({'name':'Plain','sequence':'ATGGCTTAA'})
         good=Batch(**(batch|{'match_record_names':[' A ','B'],'include_individual_optimisations':True}))
         self.assertEqual(good.match_record_names,['A','B'])
-        for names in (['A'],['A','missing'],['A','A'],['A','Plain']):
+        mixed=Batch(**(batch|{'match_record_names':['A','Plain']}))
+        self.assertEqual(mixed.match_record_names,['A','Plain'])
+        for names in (['A'],['A','missing'],['A','A']):
             with self.assertRaises(ValidationError):Batch(**(batch|{'match_record_names':names}))
+
+    def test_whole_cds_matching_preserves_strand_and_mixed_sources(self):
+        for mixed in (False, True):
+            with self.subTest(mixed=mixed):
+                batch=batch_fixture()
+                for record in batch['records'][int(mixed):]:
+                    record['assembly']=None
+                original=deepcopy(batch)
+                result=match_batch(batch,solve=solver(),translate=translate,metric=metric)
+                self.assertEqual(batch,original)
+                self.assertFalse(result['errors'])
+                library=result['report']['library']
+                whole=[row for row in library if row.get('kind')=='cds']
+                self.assertEqual(len(whole),1)
+                self.assertTrue(whole[0]['shared'])
+                self.assertEqual([u['input_index'] for u in whole[0]['usages']],[0,1])
+                self.assertEqual(result['sequences'],[whole[0]['sequence']]*2)
+                self.assertEqual(len(library),3 if mixed else 1)
+                self.assertNotIn('left_overhang',whole[0]['usages'][0])
 
     def test_reverse_donors_share_a_template_and_round_trip(self):
         batch=batch_fixture();a,b=[donor_sites(r,translate) for r in batch['records']]

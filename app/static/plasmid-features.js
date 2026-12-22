@@ -39,6 +39,42 @@
     }
     return {indices,count:Math.max(1,occupied.length)};
   }
-  const api={segments,name,location,size,contains,anchor,color,qualifiers,lanes};
+  // Display named annotations already supplied by the record. Plain labels are
+  // recognised only on generic site features, never on genes or coding regions.
+  const commonSiteNames=new Map([
+    'BsaI','BsmBI','BbsI','HindIII','EcoRI','BamHI','XhoI','NotI','NheI','XbaI',
+    'PstI','KpnI','SacI','SalI','SmaI','SpeI','NcoI','NdeI','EcoRV','BglII',
+    'ApaI','ClaI','AgeI','MluI','SphI','XmaI','ScaI','StuI','DpnI','AvrII'
+  ].map(name=>[name.toLowerCase(),name]));
+  function namedSite(feature,length){
+    const type=String(feature.type||'').toLowerCase();
+    if(!['restriction_site','restriction site','misc_feature','misc_binding','protein_bind'].includes(type))return null;
+    const tag=feature.qualifiers?.enzyme;
+    const explicit=feature.enzyme||(Array.isArray(tag)?tag[0]:tag);
+    const label=String(explicit||feature.label||'').trim().replace(/\s+(?:(?:recognition|restriction|cut) )?site$/i,'');
+    const known=commonSiteNames.get(label.toLowerCase());
+    if(!known&&!(explicit||type.startsWith('restriction')))return null;
+    if(!/^[A-Za-z][A-Za-z0-9-]{1,29}$/.test(label)||['none','all'].includes(label.toLowerCase()))return null;
+    const parts=segments(feature,length);
+    if(parts.length!==1)return null;
+    return {...parts[0],enzyme:known||label,annotated:true};
+  }
+  function previewAnnotations(record){
+    const sites=[...(record.restriction_sites||[])];
+    const key=s=>s.enzyme.toLowerCase()+':'+s.start;
+    const seen=new Set(sites.filter(s=>s?.enzyme).map(key));
+    for(const feature of record.features||[]){
+      const site=namedSite(feature,record.sequence.length);
+      if(!site||seen.has(key(site)))continue;
+      seen.add(key(site));
+      sites.push(site);
+    }
+    return sites;
+  }
+  function siteOrder(a,b){
+    const common=name=>Number(commonSiteNames.has(name.toLowerCase()));
+    return common(b)-common(a)||a.localeCompare(b,'en',{numeric:true});
+  }
+  const api={namedSite,previewAnnotations,siteOrder,segments,name,location,size,contains,anchor,color,qualifiers,lanes};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.PlasmidFeatures=api;
 })(typeof globalThis==='object'?globalThis:this);

@@ -89,3 +89,16 @@ test('100% result exports include true and adjusted records while retaining both
  assert.deepEqual(exported.map(r=>r.query_name),['True','Adjusted']);
  assert.equal(exported[1].matches[0].identity,.9);assert.equal(exported[1].matches[0].adjusted_identity,1);
 });
+test('nested rows follow the selected reference and restore library hits for other references',()=>{
+  const {fragmentRows}=require('../app/static/compare-visuals.js');
+  const library={id:2,name:'Library',query_spans:[[12,40]]};
+  const parent={id:1,nested:true,name:'Parent',query_spans:[[1,60]]};
+  const child={id:2,nested:true,name:'Child',query_spans:[[12,30]]};
+  const record={fragment_matches:[parent,child],fragment_search:{replaced_matches:[library]}};
+  assert.deepEqual(fragmentRows(record,{nested_matches:[parent,child]}),[parent,child]);
+  assert.deepEqual(fragmentRows(record,{}),[library]);
+  const other={...child,name:'Other',status:'Deleted',query_spans:[[12,12]]};
+  assert.deepEqual(fragmentRows(record,{nested_matches:[other]}),[other]);
+  assert.deepEqual(fragmentRows({fragment_matches:[library]},{}),[library]);
+  assert.deepEqual(record.fragment_matches,[parent,child]);
+});

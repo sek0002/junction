@@ -3,5 +3,10 @@ const fragment={id:'same',name:'Shared domain',length:200,shared:true,usages:[{i
 const report={library:[fragment,{id:'unique',name:'Unique',length:190,shared:false,usages:[{input_index:1,input_name:'A',fragment_index:1,fragment_name:'Unique',assembled_start:157,assembled_end:300,assembled_length:300}]}]};
 const layout=m.layout(report);assert.equal(layout.assembled,true);assert.deepEqual(layout.rows.map(r=>r.name),['A','B']);assert.equal(layout.maxLength,400);assert.equal(layout.rows[0].parts[0].start,1);assert.equal(layout.rows[1].parts[0].start,101);assert.equal(layout.rows[0].parts[0].color,layout.rows[1].parts[0].color);assert.equal(layout.rows[0].parts[0].orientation,-1);
 const rendered=m.render(report);assert(rendered.svg.includes('Assembly position (nt)'));assert(rendered.svg.includes('data-match-fragment="same"'));assert(rendered.legend.includes('2 assemblies'));
+const cds={...fragment,id:'cds',kind:'cds',name:'Whole CDS'};
+const mixed={library:[fragment,cds]};
+assert.equal(m.layout(mixed).rows.length,4);
+assert.match(m.render(mixed).legend,/2 inputs/);
+assert.match(m.render(mixed).svg,/nt CDS/);
 const old={library:[{...fragment,usages:fragment.usages.map(({assembled_start,assembled_end,assembled_length,...rest})=>rest)}]};assert.equal(m.layout(old).assembled,false);assert(m.render(old).svg.includes('including adapters'));
 assert(m.render({library:[{...fragment,name:'<bad>'}]}).svg.includes('&lt;bad&gt;')===false||!m.render({library:[{...fragment,name:'<bad>'}]}).svg.includes('<bad>'));assert.equal(m.layout({}).rows.length,0);console.log('mRNA fragment layout coordinates, shared identity, reverse use and legacy fallback passed');

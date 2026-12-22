@@ -8,7 +8,10 @@ const state={workspaceContextVersion:0,worksheetIds:{},workbenchId:null,plateSel
 let toastTimer,searchTimer,previewTimer,assemblyCheckTimer,searchCounter=0,checkCounter=0,resuspCounter=0;
 function toast(msg){$('toast').textContent=msg;$('toast').classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('visible'),6000);}
 function busy(text){$('busy-text').textContent=text;$('busy').classList.toggle('hidden',!text);}
-async function api(url,options={}){const r=await fetch(url,options);if(!r.ok){let d;try{d=await r.json();}catch{d={detail:r.statusText};}let detail=d.detail||d;const error=Error(typeof detail==='string'?detail:detail.message?detail.message+(detail.errors?' '+detail.errors.join(' '):''):JSON.stringify(detail));error.sandboxId=Number(r.headers.get('X-Junction-Comparison-Id'))||null;throw error;}return r.json();}
+async function api(url,options={}){
+  const preview=window.JunctionAccount?.viewing&&(!options.method||options.method==='GET');
+  if(preview){const saved=JunctionAccount.snapshotData(url);if(saved)return saved;}
+  const r=await fetch(url,options);if(!r.ok){let d;try{d=await r.json();}catch{d={detail:r.statusText};}let detail=d.detail||d;const error=Error(typeof detail==='string'?detail:detail.message?detail.message+(detail.errors?' '+detail.errors.join(' '):''):JSON.stringify(detail));error.sandboxId=Number(r.headers.get('X-Junction-Comparison-Id'))||null;throw error;}return preview?JunctionAccount.project(url,await r.json()):r.json();}
 const jsonBody=data=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
 async function fileDownload(url,body,fallback){if(url.includes('worksheet')){const invalid=$('resuspension-body').querySelector('input[aria-invalid="true"]');if(invalid){invalid.reportValidity();toast('Enter positive stock values before exporting');return;}}busy('Preparing download…');try{const r=await fetch(url,body?jsonBody(body):{});if(!r.ok){const d=await r.json();throw Error(typeof d.detail==='string'?d.detail:JSON.stringify(d.detail));}const b=await r.blob();const u=URL.createObjectURL(b);const a=document.createElement('a');a.href=u;a.download=(r.headers.get('Content-Disposition')||'').match(/filename="([^"]+)"/)?.[1]||fallback;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);if(r.headers.get('X-Junction-Export-URL'))window.dispatchEvent(new CustomEvent('junction-export-saved'));return true;}catch(e){toast(e.message);return false;}finally{busy('');}}
 const worksheetNames={build:'Assembly',design:'Design',compare:'Compare',mrna:'mRNA'};
@@ -45,7 +48,7 @@ async function showView(name){
     if(revision!==navigationRevision)return;
     view.classList.remove('loading-view');panel.hidden=true;
     if(name==='mrna')window.JunctionMRNA.refreshCompactGC();
-    if(profile)window.JunctionHomeController.onReady(()=>$('account-open').click());
+    if(profile&&!JunctionAccount.viewing)window.JunctionHomeController.onReady(()=>$('account-open').click());
     return true;
   }catch(error){
     if(revision!==navigationRevision)return;
@@ -684,7 +687,7 @@ async function addCurrentBuild(){
   }catch(error){toast(error.message);}finally{state.buildBusy=false;updateBuildActions();}
 }
 function scheduleBuildSettingsSave(){
-  if(!activeBuild())return;
+  if(globalThis.JunctionAccount?.viewing||!activeBuild())return;
   if(buildIsDirty()){
     state.activeBuildId=null;window.JunctionSandbox?.schedule();renderBuildList();return;
   }
@@ -1051,19 +1054,21 @@ function renderAssemblyFeedback(r){
   updateFragmentChecks(r);
   $('download-gb').disabled=!valid;$('save-assembly').disabled=!valid;$('save-backbone').disabled=!valid||!r.backbone_template?.eligible;$('save-backbone').title=r.backbone_template?.eligible?'Save backbone · '+r.backbone_template.enzymes.join(' / '):'Requires a circular assembly with a usable Golden Gate cassette';
 }
-function renderResult(){
+function renderResult(filters={cuts:$('map-cutter-filter').value,enzyme:$('map-site-filter').value}){
+  mapSites=createSitePicker(PlasmidFeatures.previewAnnotations(state.result),$('map-cutter-filter'),$('map-site-filter'),()=>{
+    renderMap();renderSequence();
+  },filters);
   const r=state.result;$('viewer-name').readOnly=!!r.viewerReadOnly||!!r.viewerPlasmidId&&!!window.JunctionAccount&&!window.JunctionAccount.allowed('can_edit');if(document.activeElement!==$('viewer-name'))$('viewer-name').value=r.name||'';$('viewer-name-status').textContent='';$('viewer-name').title=r.viewerReadOnly?'Read-only Design preview':'Click to rename';
   $('viewer-download-gb').classList.toggle('hidden',!!r.storedReference&&!r.viewerPlasmidId);
   $('viewer-download-gb').disabled=!r.sequence||!!r.errors?.length;
   if(!r.storedReference){state.assemblyResult=r;updateChainTopology(r);renderAssemblyFeedback(r);renderReaction(r.reaction);renderNestedStatus();renderNestedReactions();}
   $('viewer-title').textContent=r.viewerTitle||(r.circular?'Plasmid':'Linear assembly');$('view-circular').disabled=r.circular===false;$('results').classList.remove('hidden');renderMap();renderViewerAnnotations();renderSequence();if(state.subtab==='reaction'&&!r.storedReference)loadResuspension();
-  const counts={};for(const site of r.restriction_sites||[])counts[site.enzyme]=(counts[site.enzyme]||0)+1;$('site-list').textContent='Recognition sites: '+Object.entries(counts).map(([key,value])=>key+' '+value).join(' · ');
 }
 
 function reactionIsReady(r){return !!r?.rows?.length&&r.rows.every(p=>p.feasible===true&&p.volume_ul!==null)&&r.water_ul!==null&&r.water_ul>=0;}
 function renderReaction(r){const ready=(state.assemblyResult?.nested_reactions||[]).every(s=>!s.errors.length&&reactionIsReady(s.reaction))&&r.rows?.length&&r.rows.every(x=>x.feasible===true&&x.volume_ul!==null&&(x.role==='backbone'||(x.volume_ul>=(state.result?.effective_settings?.min_input_volume_ul||settings().min_input_volume_ul)-1e-9&&x.volume_ul<=(state.result?.effective_settings?.max_input_volume_ul||settings().max_input_volume_ul)+1e-9)))&&r.water_ul!==null&&r.water_ul>=0;$('reaction-status').className='badge '+(ready?'':'error');$('reaction-status').textContent=ready?'READY':'CHECK REQUIRED';$('reaction-empty').classList.add('hidden');$('reaction-results').innerHTML=(r.rows||[]).map(x=>`<div class="reaction-line"><span>${esc(x.name)}<small>${esc(x.well||(String(x.id).startsWith('prepared:')?'Prepared parent':x.role==='backbone'?'Backbone':''))} · ${x.feasibility==='default_volume'?'Target: ':''}${fmt(x.target_ng)} ng · ${fmt(x.target_fmol)} fmol</small><small>${x.concentration_ng_ul?inventoryQuantity(x.concentration_ng_ul)+' ng/µL · ':''}${x.feasibility==='default_volume'?'Default 1 µL':x.role==='backbone'||String(x.id).startsWith('prepared:')?'Manual':x.concentration_basis?.includes('Instance')?'Instance':x.concentration_basis?.match(/ASSUMED|PROPOSED|planned/i)?'Planned':'Saved'}</small>${x.warnings?.filter(w=>!w.match(/planning assumption/i)).length?`<small class="reaction-warning">${esc(x.warnings.filter(w=>!w.match(/planning assumption/i)).join(' '))}</small>`:''}</span><strong>${inventoryQuantity(x.volume_ul)} µL</strong></div>`).join('')+`<div class="reaction-line"><span>Master mix + reagents</span><strong>${fmt(r.master_mix_ul)} µL</strong></div><div class="reaction-line"><span>Water</span><strong>${fmt(r.water_ul)} µL</strong></div>`+(r.warnings||[]).map(w=>`<div class="reaction-warning">${esc(w)}</div>`).join('');}
 const colors=Array.from({length:8},(_,i)=>`var(--feature-${i})`);
-function mapFeatures(result=state.result){return(result?.features||[]).filter(f=>f.type!=='source'&&PlasmidFeatures.segments(f,result.sequence.length).length&&(result.storedReference||f.end-f.start>12));}
+function mapFeatures(result=state.result){return(result?.features||[]).filter(f=>f.type!=='source'&&!PlasmidFeatures.namedSite(f,result.sequence.length)&&PlasmidFeatures.segments(f,result.sequence.length).length&&(result.storedReference||f.end-f.start>12));}
 let mapTooltipFeature=null,mapResizeFrame=null,mapRenderedWidth=0;
 function hideMapTooltip(){
   mapTooltipFeature=null;$('map-tooltip').classList.add('hidden');
@@ -1128,11 +1133,53 @@ function mapFeatureGroup(index,feature,content,kind='geometry',length=state.resu
   return `<g class="map-feature map-${kind}" data-feature="${index}" role="button" tabindex="${kind==='geometry'?0:-1}" aria-label="${esc(PlasmidFeatures.name(feature))} · ${esc(PlasmidFeatures.location(feature,length))}" aria-describedby="${tooltipId}">${content}</g>`;
 }
 const mapSiteColors={BsaI:'var(--site-bsai)',BsmBI:'var(--site-bsmbi)',BbsI:'var(--site-bbsi)',HindIII:'var(--site-hindiii)'};
-function mapSites(){
-  const mode=$('map-site-filter').value;
-  return(state.result?.restriction_sites||[]).map((site,index)=>({...site,index,type:'restriction_site',label:site.enzyme}))
-    .filter(site=>mode==='all'||(mode==='BsmBI + BsaI'?['BsmBI','BsaI'].includes(site.enzyme):site.enzyme===mode));
+// The picker only reads the current preview's annotations. Keep the original
+// indices so map labels, leaders and tooltips still refer to the same sites.
+function createSitePicker(annotations,cutters,picker,redraw,initial={}){
+  const sites=[],counts=new Map();
+  (annotations||[]).forEach((site,index)=>{
+    const name=site?.enzyme;
+    if(!name)return;
+    sites.push({...site,index,type:'restriction_site',label:name});
+    counts.set(name,(counts.get(name)||0)+1);
+  });
+  for(const site of sites)site.siteCount=counts.get(site.enzyme);
+  const names=[...counts.keys()].sort(PlasmidFeatures.siteOrder);
+  const groups=new Map([['all',names],['1',names.filter(n=>counts.get(n)===1)],['2',names.filter(n=>counts.get(n)===2)]]);
+  const choices=['All cutters','Single cutters','Double cutters'];
+  cutters.replaceChildren(...[...groups].map(([value,items],i)=>{
+    const option=new Option(choices[i]+' ('+items.length+')',value);
+    option.disabled=value!=='all'&&!items.length;
+    return option;
+  }));
+  cutters.value=groups.get(initial.cuts)?.length?initial.cuts:'all';
+  cutters.disabled=!names.length;
+  const pair='BsmBI + BsaI';
+  function populate(selected){
+    const available=groups.get(cutters.value);
+    const options=[new Option(available.length?'All detected ('+available.length+')':'No sites detected','all')];
+    if(available.includes('BsmBI')&&available.includes('BsaI'))options.push(new Option(pair,pair));
+    for(const name of available){
+      const n=counts.get(name);
+      options.push(new Option(name+' · '+n+(n===1?' site':' sites'),name));
+    }
+    if(available.length)options.push(new Option('Hide sites','none'));
+    picker.replaceChildren(...options);
+    picker.disabled=!available.length;
+    picker.value=options.some(o=>o.value===selected)?selected:'all';
+  }
+  populate(initial.enzyme);
+  cutters.onchange=()=>{populate('all');redraw();};
+  picker.onchange=redraw;
+  return ()=>{
+    if(picker.value==='none')return [];
+    const selected=picker.value==='all'?groups.get(cutters.value):
+      picker.value===pair?['BsmBI','BsaI']:[picker.value];
+    const visible=new Set(selected);
+    return sites.filter(site=>visible.has(site.enzyme));
+  };
 }
+let mapSites=()=>[];
 function mapSiteRange(site,length=state.result.sequence.length){
   return `${site.start+1}–${site.wraps_origin?site.end%length:site.end}${site.wraps_origin?' · across origin':''}`;
 }
@@ -1141,23 +1188,26 @@ function mapSiteGroup(site,content,kind='geometry',length=state.result.sequence.
 }
 function mapSiteLeader(site,path){return `<path class="map-leader map-site-leader" data-site-leader="${site.index}" style="stroke:${mapSiteColors[site.enzyme]||'var(--muted)'}" d="${path}"/>`;}
 function renderMapSiteLegend(sites){
-  const counts={};for(const site of sites)counts[site.enzyme]=(counts[site.enzyme]||0)+1;
-  $('map-site-legend').innerHTML=Object.entries(counts).map(([enzyme,count])=>`<span class="map-site-key" style="--site-color:${mapSiteColors[enzyme]||'var(--muted)'}"><i aria-hidden="true"></i>${esc(enzyme)} · ${count} site${count===1?'':'s'}</span>`).join('')||`<span class="muted">${$('map-site-filter').value==='none'?'Sites hidden':'No sites detected'}</span>`;
+  const counts=new Map();
+  for(const site of sites)counts.set(site.enzyme,(counts.get(site.enzyme)||0)+1);
+  $('site-list').textContent=counts.size?'Recognition sites: '+[...counts].map(([name,n])=>name+' '+n).join(' · '):'';
+  $('map-site-legend').innerHTML=[...counts].map(([enzyme,count])=>`<span class="map-site-key" style="--site-color:${mapSiteColors[enzyme]||'var(--muted)'}"><i aria-hidden="true"></i>${esc(enzyme)} · ${count} site${count===1?'':'s'}</span>`).join('')||`<span class="muted">${$('map-site-filter').value==='none'?'Sites hidden':'No sites detected'}</span>`;
 }
 function showMapSiteTooltip(event,node,site){
   const key='site-'+site.index,tooltip=$('map-tooltip');
   if(mapTooltipFeature!==key){
     $('plasmid-map').querySelectorAll('.is-hovered').forEach(el=>el.classList.remove('is-hovered'));
     $('plasmid-map').querySelectorAll(`[data-site="${site.index}"],[data-site-leader="${site.index}"]`).forEach(el=>el.classList.add('is-hovered'));
-    const count=(state.result.restriction_sites||[]).filter(s=>s.enzyme===site.enzyme).length;
-    tooltip.innerHTML=`<strong>${esc(site.enzyme)} · ${esc(mapSiteRange(site))}</strong><small>Recognition: ${esc(site.motif)} · ${site.strand===-1?'Reverse':'Forward'} strand</small><small>${count===1?'Single cutter':count+' sites in plasmid'}</small><small>Click to highlight sequence</small>`;
+    const count=site.siteCount;
+    const source=site.annotated?'Record annotation':'Recognition: '+esc(site.motif);
+    tooltip.innerHTML=`<strong>${esc(site.enzyme)} · ${esc(mapSiteRange(site))}</strong><small>${source} · ${site.strand===-1?'Reverse':'Forward'} strand</small><small>${count===1?'Single cutter':count===2?'Double cutter':count+' sites in plasmid'}</small><small>Click to highlight sequence</small>`;
     mapTooltipFeature=key;
   }
   tooltip.classList.remove('hidden');positionMapTooltip(event,node);
 }
 function selectMapSite(site){
   state.selectedFeature=site;$('feature-detail').classList.remove('hidden');
-  $('feature-detail').textContent=`${site.enzyme} · ${mapSiteRange(site)} · ${site.motif} · ${site.strand===-1?'Reverse':'Forward'} strand`;
+  $('feature-detail').textContent=`${site.enzyme} · ${mapSiteRange(site)} · ${site.annotated?'Record annotation':site.motif} · ${site.strand===-1?'Reverse':'Forward'} strand`;
   $('sequence-start').value=site.start+1;renderSequence();
 }
 function linearMapSvg(result,features,width,textTools,sites,tooltipId='map-tooltip'){
@@ -1335,8 +1385,12 @@ function restorePlasmidViewer(){
   session.tooltipParent.insertBefore(session.tooltip,session.tooltipNext);
   session.panel.classList.remove('hidden');
   state.result=session.result;state.mapMode=session.mapMode;state.selectedFeature=session.selectedFeature;
-  $('sequence-start').value=session.sequenceStart;$('map-site-filter').value=session.siteFilter;
-  if(state.result)renderResult();
+  $('sequence-start').value=session.sequenceStart;
+  if(state.result)renderResult(session.filters);
+  else{
+    $('map-cutter-filter').value='all';
+    $('map-site-filter').value='all';
+  }
   $('results').classList.toggle('hidden',session.resultsHidden);
   $('feature-detail').textContent=session.detail;$('feature-detail').classList.toggle('hidden',session.detailHidden);
   $('viewer-name-status').textContent=session.nameStatus;
@@ -1346,11 +1400,13 @@ function restorePlasmidViewer(){
 }
 async function viewPlasmid(id){return viewSequenceRecord(()=>api('/api/plasmids/'+id),'/api/plasmids/'+id+'/genbank',id);}
 window.JunctionSequenceViewer={open:record=>viewSequenceRecord(async()=>record),openPlasmid:viewPlasmid,preview:createSequenceMapPreview};
-async function viewSequenceRecord(load,downloadUrl='',id=null){
+async function viewSequenceRecord(load,downloadUrl='',id=null,filters={}){
   const dialog=$('plasmid-view-dialog');if(dialog.open)return;
+  // A close event may still be queued when the next preview opens.
+  if(plasmidViewerSession)restorePlasmidViewer();
   const panel=document.querySelector('.viewer-panel'),tooltip=$('map-tooltip');
   plasmidViewerSession={id,result:state.result,mapMode:state.mapMode,selectedFeature:state.selectedFeature,
-    sequenceStart:$('sequence-start').value,siteFilter:$('map-site-filter').value,resultsHidden:$('results').classList.contains('hidden'),
+    sequenceStart:$('sequence-start').value,filters:{cuts:$('map-cutter-filter').value,enzyme:$('map-site-filter').value},resultsHidden:$('results').classList.contains('hidden'),
     detail:$('feature-detail').textContent,detailHidden:$('feature-detail').classList.contains('hidden'),nameStatus:$('viewer-name-status').textContent,
     panel,panelParent:panel.parentNode,panelNext:panel.nextSibling,tooltip,tooltipParent:tooltip.parentNode,tooltipNext:tooltip.nextSibling,focus:document.activeElement};
   clearTimeout(assemblyCheckTimer);checkCounter++;hideMapTooltip();
@@ -1362,21 +1418,25 @@ async function viewSequenceRecord(load,downloadUrl='',id=null){
   try{
     const plasmid=await load();if(request!==plasmidViewRequest||!dialog.open)return;
     state.result={...plasmid,viewerPlasmidId:id,viewerReadOnly:!id,storedReference:true,gc:100*[...plasmid.sequence].filter(c=>c==='G'||c==='C').length/plasmid.sequence.length,junctions:[],errors:[],warnings:['Stored reference'],reaction:{rows:[],warnings:[]}};
-    state.mapMode=plasmid.circular?'circular':'linear';state.selectedFeature=null;$('sequence-start').value=1;$('map-site-filter').value='all';
+    state.mapMode=plasmid.circular?'circular':'linear';state.selectedFeature=null;$('sequence-start').value=1;
     $('plasmid-view-context').textContent=plasmid.viewSummary||'';
-    $('feature-detail').classList.add('hidden');panel.classList.remove('hidden');$('plasmid-view-loading').classList.add('hidden');renderResult();
+    $('feature-detail').classList.add('hidden');panel.classList.remove('hidden');$('plasmid-view-loading').classList.add('hidden');renderResult(filters);
   }catch(error){if(request===plasmidViewRequest&&dialog.open)$('plasmid-view-loading').textContent=error.message;}
 }
 let sequenceMapPreviewIndex=0;
 function createSequenceMapPreview(host,input){
   // A separate record and DOM scope keep Design previews out of the builder draft.
   const record=JSON.parse(JSON.stringify(input)),length=record.sequence.length,tooltipId='sequence-preview-tooltip-'+(++sequenceMapPreviewIndex);
-  let mode=record.circular?'circular':'linear',filter='all',disposed=false,frame=null,renderedWidth=-1;
-  host.innerHTML=`<div class="sequence-preview-toolbar"><h3>${esc(record.viewerTitle||'Assembly')}</h3><div class="segmented"><button type="button" data-preview-mode="circular" ${record.circular?'':'disabled'}>Circular</button><button type="button" data-preview-mode="linear">Linear</button></div><label>Sites<select data-preview-sites aria-label="Example assembly restriction sites"><option value="all">All enzymes</option><option value="BsmBI + BsaI">BsmBI + BsaI</option><option>BsaI</option><option>BsmBI</option><option value="none">Hide sites</option></select></label><button type="button" class="icon-button" data-preview-open aria-label="View example assembly" title="View sequence" aria-haspopup="dialog">${inventoryIcon('view')}</button></div><div class="sequence-preview-map" aria-label="Example assembly map"></div><div class="sequence-preview-detail hidden" role="status"></div><div id="${tooltipId}" class="map-tooltip hidden" role="tooltip"></div>`;
+  let mode=record.circular?'circular':'linear',disposed=false,frame=null,renderedWidth=-1;
+  host.innerHTML=`<div class="sequence-preview-toolbar"><h3>${esc(record.viewerTitle||'Assembly')}</h3><div class="segmented"><button type="button" data-preview-mode="circular" ${record.circular?'':'disabled'}>Circular</button><button type="button" data-preview-mode="linear">Linear</button></div><label>Filter<select data-preview-cutters aria-label="Example assembly cutter count"></select></label><label>Enzyme<select data-preview-sites aria-label="Example assembly restriction enzymes"></select></label><button type="button" class="icon-button" data-preview-open aria-label="View example assembly" title="View sequence" aria-haspopup="dialog">${inventoryIcon('view')}</button></div><div class="sequence-preview-map" aria-label="Example assembly map"></div><div class="sequence-preview-detail hidden" role="status"></div><div id="${tooltipId}" class="map-tooltip hidden" role="tooltip"></div>`;
   const map=host.querySelector('.sequence-preview-map'),detail=host.querySelector('.sequence-preview-detail'),tooltip=host.querySelector('.map-tooltip');
   const features=mapFeatures({...record,storedReference:true});
+  const cutters=host.querySelector('[data-preview-cutters]'),picker=host.querySelector('[data-preview-sites]');
+  const previewSites=createSitePicker(PlasmidFeatures.previewAnnotations(record),cutters,picker,()=>{
+    detail.classList.add('hidden');render();
+  });
   function hide(){tooltip.classList.add('hidden');map.querySelectorAll('.is-hovered').forEach(node=>node.classList.remove('is-hovered'));}
-  function description(feature,site=false){return site?`${feature.enzyme} · ${mapSiteRange(feature,length)} · ${feature.motif||''}`:featureSummary(feature,record);}
+  function description(feature,site=false){return site?`${feature.enzyme} · ${mapSiteRange(feature,length)} · ${feature.annotated?'Record annotation':feature.motif||''}`:featureSummary(feature,record);}
   function hover(event,node,feature,index,site=false){
     hide();
     const selector=site?`[data-site="${index}"],[data-site-leader="${index}"]`:`[data-feature="${index}"],[data-map-leader="${index}"]`;
@@ -1392,7 +1452,7 @@ function createSequenceMapPreview(host,input){
   }
   function render(){
     if(disposed)return;hide();renderedWidth=map.clientWidth;
-    const sites=(record.restriction_sites||[]).map((site,index)=>({...site,index})).filter(site=>filter==='all'||(filter==='BsmBI + BsaI'?['BsmBI','BsaI'].includes(site.enzyme):site.enzyme===filter));
+    const sites=previewSites();
     const width=Math.max(620,renderedWidth||780),tools=mapTextTools(map);
     map.innerHTML=(mode==='circular'?circularMapSvg:linearMapSvg)(record,features,width,tools,sites,tooltipId);
     host.querySelectorAll('[data-preview-mode]').forEach(button=>{const active=button.dataset.previewMode===mode;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
@@ -1406,8 +1466,7 @@ function createSequenceMapPreview(host,input){
     bind('[data-feature]',index=>features[index],false);bind('[data-site]',index=>sites.find(site=>site.index===index),true);
   }
   host.querySelectorAll('[data-preview-mode]').forEach(button=>button.onclick=()=>{mode=button.dataset.previewMode;render();});
-  host.querySelector('[data-preview-sites]').onchange=event=>{filter=event.target.value;render();};
-  host.querySelector('[data-preview-open]').onclick=()=>{hide();viewSequenceRecord(async()=>record);};
+  host.querySelector('[data-preview-open]').onclick=()=>{hide();viewSequenceRecord(async()=>record,'',null,{cuts:cutters.value,enzyme:picker.value});};
   const observer=new ResizeObserver(()=>{if(disposed||!map.clientWidth||Math.abs(map.clientWidth-renderedWidth)<1)return;cancelAnimationFrame(frame);frame=requestAnimationFrame(render);});
   observer.observe(map);window.addEventListener('scroll',hide,{passive:true,capture:true});window.addEventListener('resize',hide,{passive:true});
   render();
@@ -1944,13 +2003,19 @@ function compareRecords(job){return job?.result?.records|| (job?.result?[job.res
 function comparisonIdentityHtml(match){
   return `<span class="compare-match-readout">${CompareVisuals.identityHtml(match)}${CodingViewer.summaryHtml(match?.coding_analysis)}</span>`;
 }
+function comparisonWorksheetAliases(match){
+  const names=[...new Set((match.aliases||[]).filter(a=>a.source==='Assembly worksheet'&&
+    !(match.source===a.source&&match.name===a.name)).map(a=>a.name))];
+  if(!names.length)return '';
+  return `<small>Also in ${names.length===1?'worksheet':'worksheets'} · ${esc(names.join(' · '))}</small>`;
+}
 function comparisonDetailsHtml(job){
   if(job.status!=='Done')return `<div class="compare-inline-body"><span class="${job.error?'reaction-warning':'muted'}">${esc(job.error||job.status+'…')}</span></div>`;
   const records=compareRecords(job),r=records[job.recordIndex]||records[0];if(!r)return '';
   const tabs=records.length>1?`<div class="compare-record-tabs" role="tablist" aria-label="Records in ${esc(job.path)}">${records.map((record,index)=>`<button role="tab" aria-selected="${index===job.recordIndex}" data-compare-record="${index}" data-compare-job="${job.id}">${esc(record.query_name)}${exactMatchIcon(record.matches?.find(CompareVisuals.matchType))}${record.error?' !':''}</button>`).join('')}</div>`:'';
   if(r.error)return `<div class="compare-inline-body">${tabs}${messages([r.error])}</div>`;
   const matches=r.matches||[],d=r.enzyme_detection||{},modes=d.compatible_assembly_modes||[],detected=['BsaI','BsmBI'].filter(e=>d.site_counts?.[e]).map(e=>`${e}: ${d.site_counts[e]}`).join(' · ');
-  return `<div class="compare-inline-body">${tabs}<div class="compare-inline-heading"><div><h3>Plasmids & assemblies <span class="muted small">(${matches.length})</span></h3><span class="small muted">${esc(r.query_name)} · ${fmt(r.query_length,0)} bp · ${r.query_circular?'Circular':'Linear'}${modes.length?' · '+esc(modes.join(' / ')):''}</span></div><button class="text-button" data-queue-fragments="${job.id}" aria-haspopup="dialog">Fragment matches (${r.fragment_matches?.length||0})</button>${!matches.length&&r.query_coding_analysis?`<button class="text-button" data-queue-translation="${job.id}" aria-haspopup="dialog">Translation</button>`:""}</div><div class="compare-inline-matches">${matches.length?matches.map((match,index)=>`<button class="compare-inline-candidate" data-queue-candidate="${job.id}" data-queue-candidate-index="${index}" data-queue-record="${job.recordIndex}" aria-haspopup="dialog" aria-controls="compare-detail-dialog" title="${esc((match.aliases||[]).map(a=>a.source+': '+a.name).join(' · '))}"><span class="compare-inline-name"><b>${esc(match.name)}${exactMatchIcon(match)}</b><small>${esc(match.source||'Library assembly')} · ${fmt(match.reference_length,0)} bp${match.assembly_enzymes?.length?' · '+esc(match.assembly_enzymes.join(' / ')):''}</small></span>${comparisonIdentityHtml(match)}</button>`).join(''):'<span class="small muted">No assembly candidates</span>'}</div><details class="compare-search-details"><summary class="small muted">Search details</summary><p class="small muted">${esc(r.note||'')}</p>${detected?`<p class="small muted">Sites · ${esc(detected)}</p>`:''}<pre class="sequence-view">${esc(JSON.stringify({sources:r.source_counts,candidates:r.candidate_count,inferred:r.inferred_count,assembly_search:r.search,fragment_search:r.fragment_search},null,2))}</pre></details></div>`;
+  return `<div class="compare-inline-body">${tabs}<div class="compare-inline-heading"><div><h3>Plasmids & assemblies <span class="muted small">(${matches.length})</span></h3><span class="small muted">${esc(r.query_name)} · ${fmt(r.query_length,0)} bp · ${r.query_circular?'Circular':'Linear'}${modes.length?' · '+esc(modes.join(' / ')):''}</span></div><button class="text-button" data-queue-fragments="${job.id}" aria-haspopup="dialog">Fragment matches (${r.fragment_matches?.length||0})</button>${!matches.length&&r.query_coding_analysis?`<button class="text-button" data-queue-translation="${job.id}" aria-haspopup="dialog">Translation</button>`:""}</div><div class="compare-inline-matches">${matches.length?matches.map((match,index)=>`<button class="compare-inline-candidate" data-queue-candidate="${job.id}" data-queue-candidate-index="${index}" data-queue-record="${job.recordIndex}" aria-haspopup="dialog" aria-controls="compare-detail-dialog" title="${esc((match.aliases||[]).map(a=>a.source+': '+a.name).join(' · '))}"><span class="compare-inline-name"><b>${esc(match.name)}${exactMatchIcon(match)}</b><small>${esc(match.source||'Library assembly')} · ${fmt(match.reference_length,0)} bp${match.assembly_enzymes?.length?' · '+esc(match.assembly_enzymes.join(' / ')):''}</small>${comparisonWorksheetAliases(match)}</span>${comparisonIdentityHtml(match)}</button>`).join(''):'<span class="small muted">No assembly candidates</span>'}</div><details class="compare-search-details"><summary class="small muted">Search details</summary><p class="small muted">${esc(r.note||'')}</p>${detected?`<p class="small muted">Sites · ${esc(detected)}</p>`:''}<pre class="sequence-view">${esc(JSON.stringify({sources:r.source_counts,candidates:r.candidate_count,inferred:r.inferred_count,assembly_search:r.search,fragment_search:r.fragment_search},null,2))}</pre></details></div>`;
 }
 function comparisonQueue(){
   window.JunctionSandbox?.schedule();
@@ -2028,9 +2093,9 @@ function exactMatchIcon(match){return comparisonMatchTick(CompareVisuals.matchTy
 function comparisonFileMatchIcon(job){return comparisonMatchTick(CompareVisuals.fileMatchType(job));}
 // Results live inside expandable file rows; retained as a queue-update hook.
 function renderComparison(){}
-function fragmentMatchesHtml(r){
-  const hits=r.fragment_matches||[];
-  return `<div class="panel-heading"><h3>Fragment matches (${hits.length})</h3><span class="small muted">1-based query coordinates</span></div>${hits.length?`<div class="table-scroll"><table class="compare-fragment-table"><thead><tr><th>Fragment</th><th>Plate / well</th><th>Query span</th><th>Strand</th><th>Match</th><th>Identity</th><th>Coverage</th></tr></thead><tbody>${hits.map(h=>`<tr><td><b>${esc(h.name)}</b><small>${esc(h.representation)}${h.enzymes?.length?' · '+esc(h.enzymes.join(' / ')):''}</small></td><td>${esc(plateLabel(h.plate_id)||'—')} / ${esc(h.well||'—')}</td><td>${esc(h.query_spans.map(x=>spanLabel(...x)).join(', '))}${h.occurrences?.length>1?`<small title="${esc(h.occurrences.map(spans=>spans.map(x=>spanLabel(...x)).join(', ')).join('; '))}">${h.occurrences.length}${h.occurrences_capped?'+':''} locations</small>`:''}</td><td>${esc(h.strand)}</td><td><span class="badge ${h.exact?'':'warn'}" title="${h.short_match?'Short match; not unique source evidence':'Shared sequences may match multiple fragments'}">${exactMatchIcon(h)}${esc(h.status)}</span>${h.changes?.length?`<details class="fragment-differences"><summary>${h.changes.length} differences</summary><div class="small muted">Fragment coordinates follow the matched strand.</div>${h.changes.map(c=>`<div class="fragment-change change-${esc(c.type)}"><b>${esc(c.type)}</b> · fragment ${spanLabel(c.reference_start,c.reference_end)} · query ${esc((c.original_query_spans||[]).map(x=>spanLabel(...x)).join(', '))}<code>${esc((c.reference_bases||'∅').slice(0,120))} → ${esc((c.query_bases||'∅').slice(0,120))}</code></div>`).join('')}</details>`:''}</td><td>${comparisonIdentityHtml(h)}</td><td>${CompareVisuals.coverageHtml(h)}</td></tr>`).join('')}</tbody></table></div>`:'<span class="small muted">No fragment matches found</span>'}<div class="small muted compare-limit">${r.fragment_search?.approximate_search_capped?'Approximate search capped. ':''}Shared matches may overlap. Unreported fragments are not proven absent.</div>`;
+function fragmentMatchesHtml(r,match){
+  const hits=CompareVisuals.fragmentRows(r,match);
+  return `<div class="panel-heading"><h3>Fragment matches (${hits.length})</h3><span class="small muted">1-based query coordinates</span></div>${match?.nested_matches?.length?`<p class="small muted">Nested inserts and their parents are compared over the annotated regions of ${esc(match.name)}.</p>`:''}${hits.length?`<div class="table-scroll"><table class="compare-fragment-table"><thead><tr><th>Fragment</th><th>Plate / well</th><th>Query span</th><th>Strand</th><th>Match</th><th>Identity</th><th>Coverage</th></tr></thead><tbody>${hits.map(h=>`<tr><td><b>${esc(h.name)}</b><small>${esc(h.representation)}${h.enzymes?.length?' · '+esc(h.enzymes.join(' / ')):''}</small></td><td>${esc(plateLabel(h.plate_id)||'—')} / ${esc(h.well||'—')}</td><td>${esc(h.query_spans.map(x=>spanLabel(...x)).join(', '))}${h.occurrences?.length>1?`<small title="${esc(h.occurrences.map(spans=>spans.map(x=>spanLabel(...x)).join(', ')).join('; '))}">${h.occurrences.length}${h.occurrences_capped?'+':''} locations</small>`:''}</td><td>${esc(h.strand)}</td><td><span class="badge ${h.exact?'':'warn'}" title="${h.short_match?'Short match; not unique source evidence':'Shared sequences may match multiple fragments'}">${exactMatchIcon(h)}${esc(h.status)}</span>${h.changes?.length?`<details class="fragment-differences"><summary>${h.changes.length} differences</summary><div class="small muted">Fragment coordinates follow the matched strand.</div>${h.changes.map(c=>`<div class="fragment-change change-${esc(c.type)}"><b>${esc(c.type)}</b> · fragment ${spanLabel(c.reference_start,c.reference_end)} · query ${esc((c.original_query_spans||[]).map(x=>spanLabel(...x)).join(', '))}<code>${esc((c.reference_bases||'∅').slice(0,120))} → ${esc((c.query_bases||'∅').slice(0,120))}</code></div>`).join('')}</details>`:''}</td><td>${comparisonIdentityHtml(h)}</td><td>${CompareVisuals.coverageHtml(h)}</td></tr>`).join('')}</tbody></table></div>`:'<span class="small muted">No fragment matches found</span>'}<div class="small muted compare-limit">${r.fragment_search?.approximate_search_capped?'Approximate search capped. ':''}Shared matches may overlap. Unreported fragments are not proven absent.</div>`;
 }
 let comparisonPopup=null;
 function popupComparison(){
@@ -2051,7 +2116,7 @@ function renderComparisonPopup(){
   $('compare-detail-summary').innerHTML=`<span>${esc(r.query_name)} · ${fmt(r.query_length,0)} bp${m?' → '+esc(m.name):''}</span>${m?comparisonIdentityHtml(m):''}`;
   $('compare-reference-select').innerHTML=(r.matches||[]).map((candidate,i)=>`<option value="${i}">${esc(candidate.name)} · ${CompareVisuals.percent(candidate)}${candidate.excluded_at_deletion_bp?` adjusted / ${CompareVisuals.percent(candidate,false)} true · ${candidate.excluded_at_deletion_bp} A/T bp excluded`:" identity"}</option>`).join('');
   $('compare-reference-select').value=String(comparisonPopup.candidateIndex);$('compare-reference-field').classList.toggle('hidden',!m);
-  $('compare-fragments-panel').innerHTML=fragmentMatchesHtml(r);$('compare-alignment-panel').innerHTML='';
+  $('compare-fragments-panel').innerHTML=fragmentMatchesHtml(r,m);$('compare-alignment-panel').innerHTML='';
   $('compare-translation-panel').innerHTML=CodingViewer.panelHtml(m?.coding_analysis||r.query_coding_analysis);
   $('compare-translation-tab').disabled=!m&&!r.query_coding_analysis;
   if(m)renderAlignment(m);
@@ -2104,7 +2169,7 @@ function renderAlignment(m){
   const selected=model.changes.length?0:null,size=60;
   comparisonPopup.differenceNavigator={model,selected,filter:'all',size,start:DifferenceViewer.startFor(model,selected===null?0:model.changes[selected].startColumn,size)};
   const paths=m.assembly_paths?.length?m.assembly_paths:m.parts?.length?[{parts:m.parts,assembly_enzymes:m.assembly_enzymes}]:[];
-  const routes=paths.length?`<details class="compare-assembly-paths"><summary>Assembly fragments (${paths[0].parts.length})</summary>${paths.map(path=>`<p class="small"><b>${esc((path.assembly_enzymes||[]).join(' / ')||path.source||'Assembly')}</b><br>${path.parts.map((name,index)=>esc(name)+(path.part_orientations?.[index]===-1?' (RC)':'')).join(' → ')}</p>`).join('')}</details>`:'';
+  const routes=paths.length?`<details class="compare-assembly-paths"><summary>Assembly fragments (${paths[0].parts.length})</summary>${paths.map(path=>`<p class="small"><b>${esc((path.assembly_enzymes||[]).join(' / ')||path.source||'Assembly')}</b><br>${path.parts.map((name,index)=>esc(name)+(path.part_orientations?.[index]===-1?' (RC)':'')+(path.part_parents?.[index]?' (in '+esc(path.part_parents[index])+')':'')).join(' → ')}</p>`).join('')}</details>`:'';
   target.innerHTML=`${routes}<div class="difference-navigator"><div class="panel-heading diff-heading"><h3>${m.exact?exactMatchIcon(m)+'Exact match':model.changes.length+' difference region'+(model.changes.length===1?'':'s')}</h3><span class="badge ${m.exact?'':'warn'}">${m.orientation==='-'?'Reverse complement':'Forward'} · rotation ${fmt(m.rotation,0)}</span></div>${m.warnings?.length?messages([],m.warnings):''}<div id="diff-filters" class="diff-filters" role="group" aria-label="Difference types">${['all',...Object.keys(DifferenceViewer.names)].map(type=>`<button class="diff-filter" data-diff-filter="${type}" aria-pressed="${type==='all'}">${type==='all'?'All':DifferenceViewer.names[type]+'s'} <span>${type==='all'?model.changes.length:model.changes.filter(c=>c.type===type).length}</span></button>`).join('')}</div><div class="diff-inspection-grid"><div class="diff-overview-column"><div id="diff-overview" class="diff-overview" aria-label="Reference features and difference positions"></div><div class="diff-navigation"><div class="diff-navigation-buttons"><button id="diff-previous" class="icon-button" aria-label="Previous difference" title="Previous difference">${inventoryIcon('previous')}</button><label class="sr-only" for="diff-choice">Selected difference</label><select id="diff-choice" aria-label="Selected difference"></select><button id="diff-next" class="icon-button" aria-label="Next difference" title="Next difference">${inventoryIcon('next')}</button></div><span id="diff-counter" class="small muted" role="status"></span><button id="diff-focus" class="text-button">Focus difference</button></div></div><div id="diff-selected-detail" class="diff-selected-detail" aria-live="polite"></div></div><div class="diff-window-controls"><div class="diff-window-buttons"><button id="diff-window-back" class="icon-button" aria-label="Previous sequence window" title="Previous sequence window">${inventoryIcon('previous')}</button><button id="diff-window-forward" class="icon-button" aria-label="Next sequence window" title="Next sequence window">${inventoryIcon('next')}</button></div><label>Zoom<select id="diff-window-size"><option value="60" selected>60 columns</option><option value="120">120 columns</option><option value="240">240 columns</option><option value="480">480 columns</option></select></label><form id="diff-goto-form"><label>Reference position<input id="diff-goto" type="number" min="1" max="${model.referenceLength}" value="1" step="1" required></label><button class="secondary compact" type="submit">Go</button></form><label class="diff-position-slider-label"><span class="sr-only">Alignment position</span><input id="diff-position-slider" aria-label="Alignment position" type="range" min="0" max="${Math.max(0,model.columns-1)}" value="0"></label></div><div class="diff-window-heading"><h4 id="diff-window-title" tabindex="-1">Sequence</h4><span class="small muted">Reference coordinates${model.orientation==='-'?' · query reverse complemented':''}</span></div><div id="diff-sequence-window" class="diff-sequence-window" tabindex="0" role="region" aria-label="Aligned sequence window"></div><details id="diff-full-list" class="diff-full-list"><summary>All differences (${model.changes.length})</summary><div id="diff-full-list-body" class="table-scroll"></div></details><div id="diff-hover-tooltip" class="diff-hover-tooltip hidden" role="tooltip"></div></div>`;
   target.onwheel=hideDifferenceTooltip;$('compare-detail-dialog').onscroll=scrollDifferenceTooltip;
   target.onkeydown=event=>{if(event.key==='Escape'&&!$('diff-hover-tooltip').classList.contains('hidden')){event.preventDefault();event.stopPropagation();hideDifferenceTooltip();}};
@@ -2466,7 +2531,6 @@ $('worksheet-export-menu').querySelectorAll('[data-worksheet-format]').forEach(b
 $('worksheet-export-menu').onkeydown=event=>{const buttons=[...$('worksheet-export-menu').querySelectorAll('button')],index=buttons.indexOf(document.activeElement);if(event.key==='Escape'){event.preventDefault();closeWorksheetExport(true);}else if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowDown'?1:buttons.length-1))%buttons.length].focus();}else if(event.key==='Tab')closeWorksheetExport();};
 document.addEventListener('click',event=>{if(!event.target.closest('[data-worksheet-export],#worksheet-export-menu'))closeWorksheetExport();});
 window.addEventListener('resize',()=>closeWorksheetExport());window.addEventListener('scroll',()=>closeWorksheetExport(),true);
-$('map-site-filter').onchange=()=>{renderMap();renderSequence();};
 $('view-circular').onclick=()=>{state.mapMode='circular';renderMap();};$('view-linear').onclick=()=>{state.mapMode='linear';renderMap();};$('show-sequence').onclick=renderSequence;$('sequence-prev').onclick=()=>{$('sequence-start').value=Math.max(1,Number($('sequence-start').value)-200);renderSequence();};$('sequence-next').onclick=()=>{$('sequence-start').value=Number($('sequence-start').value)+200;renderSequence();};
 $('inventory-rules-form').onsubmit=async event=>{event.preventDefault();try{const rules=Object.fromEntries(Object.keys(state.rules).map(key=>[key,Number($('rule-'+key).value)]));await api('/api/inventory/rules',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(rules)});await reloadInventory();toast('Rules saved');}catch(e){toast(e.message);}};
 $('reset-rules').onclick=async()=>{try{await api('/api/inventory/rules/reset',jsonBody({}));await reloadInventory();toast('Default rules restored');}catch(e){toast(e.message);}};
@@ -2528,7 +2592,7 @@ window.addEventListener('scroll',event=>{if(state.swapIndex!==null&&!$('fragment
 
 document.querySelectorAll('dialog').forEach(PopupControls.bindDialog);
 $('plasmid-view-back').onclick=$('plasmid-view-close').onclick=()=>$('plasmid-view-dialog').close();
-$('plasmid-view-dialog').onclose=restorePlasmidViewer;
+$('plasmid-view-dialog').onclose=event=>{if(!event.target.open)restorePlasmidViewer();};
 document.addEventListener('click',event=>{
   if(state.nestedParent!==null&&!event.target.closest('#nested-assembly-editor,[data-nested-parent]'))closeNestedEditor(false);
   if(!event.target.closest('#plasmid-map,#map-tooltip'))hideMapTooltip();
@@ -2611,7 +2675,7 @@ function loadWorksheet(scope){
   const load=(async()=>{
     // Resolve legacy worksheet pointers before reading the active draft.
     const readDraft=async()=>{
-      if(scope==='design')await api('/api/worksheets/bootstrap',jsonBody({}));
+      if(scope==='design'&&!JunctionAccount.viewing)await api('/api/worksheets/bootstrap',jsonBody({}));
       await window.JunctionWorksheetController.load(scope);
       return api('/api/workspace?scope='+scope);
     };
@@ -2630,7 +2694,7 @@ function loadWorksheet(scope){
     else {window.JunctionMRNA.restore(saved.mrna);await window.JunctionMRNA.open();}
     loadedWorksheets.add(scope);sandbox.adopt(worksheetSnapshot(scope));
     window.JunctionWorksheetController.syncTitles();
-    if(scope==='compare')runCompareQueue();
+    if(scope==='compare'&&!JunctionAccount.viewing)runCompareQueue();
   })().finally(()=>worksheetLoads.delete(scope));
   worksheetLoads.set(scope,load);return load;
 }
@@ -2687,10 +2751,17 @@ $('tab-load-retry').onclick=()=>showView(location.hash.slice(1));
     state.plasmidViews=workspace.data.plasmidViews||{};
     state.plannerOverrides=readPlannerOverrides();state.uploadRuleOverrides=readUploadRules();
     if(['BsaI','BsmBI','BsmBI + BsaI'].includes(workspace.enzyme))$('enzyme').value=workspace.enzyme;
-    sandbox.start(sandboxSnapshot());
+    if(!JunctionAccount.viewing)sandbox.start(sandboxSnapshot());
     window.addEventListener('hashchange',()=>showView(location.hash.slice(1)));
     const opening=showView(location.hash.slice(1));
     if(document.documentElement.dataset.loading==='worksheet'&&await opening===false){splash.cancel();return;}
     splash.ready();
   }catch(error){splash.fail(error.message);}
 })();
+
+window.addEventListener('junction-attachment-saved',async({detail})=>{
+  try{
+    if(location.hash==='#workbenches')await window.JunctionWorkbenchController.load();
+    if(loadedWorksheets.has(detail.scope))await window.JunctionWorksheetController.load(detail.scope);
+  }catch(error){toast(error.message);}
+});

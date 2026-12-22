@@ -129,6 +129,8 @@ def initialize():
             updated_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(user_id,workbench_key,scope));
         CREATE INDEX IF NOT EXISTS worksheet_owner ON saved_worksheets(user_id,workbench_id,scope,archived_at);
         ''')
+        from .messages import initialize as initialize_messages
+        initialize_messages(db)
         worksheet_columns={row['name'] for row in db.execute('PRAGMA table_info(saved_worksheets)')}
         if 'pdf_history_id' not in worksheet_columns:
             db.execute('ALTER TABLE saved_worksheets ADD COLUMN pdf_history_id TEXT')
@@ -172,6 +174,7 @@ def session_user(token):
 
 def write_permission(path,method,preview=False):
     if method in ('GET','HEAD','OPTIONS'):return None
+    if path.startswith('/api/messages/'):return None
     if path=='/api/build-list/save-plasmids':return 'can_upload'
     if path.startswith('/api/plasmid-folders'):return 'can_edit'
     if path=='/api/mrna/promote':return 'can_upload'
@@ -191,6 +194,23 @@ def audit(user,action,target,status):
             (user.get('id'),user.get('username','anonymous'),action,str(target)[:240],status))
 
 
+# Only stateless previews needed to display existing pages are allowed in view mode.
+VIEW_PREVIEWS = {'/api/assemblies/preview', '/api/design/preview', '/api/inventory/resuspension'}
+
+
+def view_identity(actor, target):
+    if not actor['is_admin'] or not target.isascii() or not target.isdigit() or len(target) > 18:
+        return None
+    with store.connection() as db:
+        row = db.execute("""SELECT id,username FROM auth_users WHERE id=? AND id<>?
+                          AND active=1 AND deleted_at IS NULL""", (int(target), actor['id'])).fetchone()
+    if not row:
+        return None
+    return dict(row, is_admin=False, active=True, deleted_at=None, read_only=True,
+                viewed_by=actor['username'], expires_at=actor['expires_at'],
+                **dict.fromkeys(PERMISSIONS, False))
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self,request,call_next):
         path=request.url.path
@@ -206,20 +226,39 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if path.startswith('/api/') or path=='/openapi.json':
                 return JSONResponse({'detail':'Sign in to Junction.'},status_code=401,headers={'Cache-Control':'no-store'})
             return RedirectResponse('/login',status_code=303,headers={'Cache-Control':'no-store'})
+        actor = user
+        target = request.headers.get('x-junction-view-as')
+        if target is not None:
+            user = await run_in_threadpool(view_identity, actor, target) if actor else None
+            safe = request.method in ('GET','HEAD') or request.method == 'POST' and path in VIEW_PREVIEWS
+            if not user or not safe or path.startswith('/api/messages') or (
+                    path.startswith('/api/auth/') and path != '/api/auth/session'):
+                if actor:
+                    await run_in_threadpool(audit,actor,'VIEW DENIED',path,403)
+                return JSONResponse({'detail':'Read-only view unavailable for this account or action.'},
+                                    status_code=403,headers={'Cache-Control':'no-store'})
+            request.state.user = user
+            if path in ('/api/auth/session','/api/view/snapshot','/api/workspace') or path.endswith('/export'):
+                request.state.view_audit = user['username'] + ' · ' + path
         expected=request.headers.get('x-junction-user')
         if user and expected and expected!=str(user['id']):
             return JSONResponse({'detail':'Account changed. Reload Junction.'},status_code=409,headers={'X-Junction-Account-Changed':'1','Cache-Control':'no-store'})
         right=write_permission(path,request.method,request.query_params.get('preview','').lower() in ('true','1'))
         if user and right and not permitted(user,right):
-            await run_in_threadpool(audit,user,request.method,path,403)
+            await run_in_threadpool(audit,actor,request.method,path,403)
             return JSONResponse({'detail':'Your account does not have permission for this library change.'},status_code=403,headers={'Cache-Control':'no-store'})
         token=_user.set(user)
+        guard = store.read_only.set(target is not None)
         try:response=await call_next(request)
-        finally:_user.reset(token)
-        actor=getattr(request.state,'audit_user',None) or user
+        finally:
+            store.read_only.reset(guard)
+            _user.reset(token)
+        actor=getattr(request.state,'audit_user',None) or actor
+        if getattr(request.state,'view_audit',None):
+            await run_in_threadpool(audit,actor,'VIEW AS',request.state.view_audit,response.status_code)
         # Record actions and downloads, without request bodies, PINs or DNA.
         track=request.method not in ('GET','HEAD','OPTIONS') or path.endswith(('/genbank','/worksheet','/well-list','/export'))
-        if actor and track and path.startswith('/api/') and path!='/api/workspace':
+        if actor and track and target is None and path.startswith('/api/') and path!='/api/workspace':
             await run_in_threadpool(audit,actor,request.method,path+getattr(request.state,'audit_detail',''),response.status_code)
         if path.startswith('/api/') or path in ('/','/login','/static/index.html','/docs','/redoc','/openapi.json'):
             response.headers['Cache-Control']='no-store'
@@ -352,6 +391,8 @@ def users(request:Request,include_deleted:bool=False):
 @router.post('/api/auth/users',status_code=201)
 def create_user(payload:NewUser,request:Request):
     admin_only(request)
+    if payload.username == 'system':
+        raise HTTPException(409, 'System is reserved for Junction updates.')
     with store.connection() as db:
         try:
             fields=','.join(PERMISSIONS)

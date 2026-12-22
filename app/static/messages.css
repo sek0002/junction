@@ -1,0 +1,127 @@
+/* Conversation list and transcript */
+#msg-open {position:relative}
+#msg-badge,.msg-count{font-size:11px;line-height:18px;min-width:18px;text-align:center;background:#c62838;color:white;padding:0 5px;border-radius:12px;font-weight:700}
+#msg-badge{position:absolute;top:-3px;right:-5px;box-shadow:0 0 0 2px var(--surface,#fff)}
+#msg-notice[hidden]{display:none!important}
+#msg-notice{position:fixed;top:76px;right:clamp(12px,4vw,64px);z-index:600;display:flex;align-items:center;width:min(340px,100vw - 24px);padding:6px 10px 6px 6px;background:var(--surface,#fff);color:var(--ink);border:1px solid var(--line);box-shadow:0 8px 30px #102a2630;border-radius:16px}
+#messages #msg-notice{position:absolute;top:64px;right:12px;max-width:calc(100% - 24px)}
+#msg-jump{flex:1;min-width:0;display:flex;gap:12px;align-items:center;text-align:left;border:0;border-radius:10px;background:none;color:inherit;padding:10px}
+#msg-jump:hover{background:var(--paper)}
+#msg-jump .msg-avatar{flex-shrink:0;background:var(--green-light)}
+#msg-jump>span:last-child{min-width:0}
+#msg-notice-title,#msg-preview{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#msg-preview{font-size:13px;font-weight:400;color:var(--muted)}
+#msg-preview{margin-top:3px}
+#msg-dismiss{font-size:20px}
+/* Keep both launchers below the worksheet menu and clear of progress notices. */
+.floating-launchers{display:flex;align-items:center;gap:12px}
+.workbench-ready .busy{right:156px}
+.workbench-ready>footer{padding-right:162px}
+@media(max-width:600px){
+  .floating-launchers{gap:10px}
+  .workbench-ready .busy{right:16px;bottom:80px;max-width:calc(100vw - 32px)}
+  .workbench-ready>footer{padding-right:138px}
+}
+#messages{width:min(890px,95vw);height:min(680px,90dvh);max-width:none;max-height:none;padding:0;border:1px solid var(--line);border-radius:18px;color:var(--ink);background:var(--surface,#fff);box-shadow:0 24px 80px #091f2338;overflow:hidden}
+#messages[open]{display:flex;flex-direction:column}
+#messages::backdrop{background:#102a2666}
+#messages [hidden],#msg-badge[hidden],#view-bar[hidden],#view-live[hidden]{display:none!important}
+.msg-top,#msg-chat header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}
+.msg-top h2{margin:0;letter-spacing:-.5px;font-size:20px}
+#msg-close{margin-left:auto;font-size:24px}
+.msg-layout{display:grid;grid-template-columns:260px minmax(0,1fr);min-height:0;flex:1}
+.msg-layout aside{display:flex;flex-direction:column;gap:10px;padding:14px 10px;border-right:1px solid var(--line);min-height:0}
+#msg-search{width:calc(100% - 12px);margin:0 6px}
+#msg-people,#msg-scroll{overflow:auto;min-height:0;overscroll-behavior:contain}
+#msg-people>p,#msg-empty{text-align:center;margin:20px 10px}
+#messages .msg-person{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;color:var(--ink);padding:12px 10px;text-align:left;border-radius:10px;font-weight:400}
+#messages .msg-person:hover{background:var(--paper)}
+#messages .msg-person[aria-pressed=true]{background:var(--green-light)}
+.msg-person>span:nth-child(2){min-width:0;flex:1}
+.msg-person strong,.msg-person small{display:block;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.msg-person small,#msg-chat small,#msg-state{color:var(--muted);font-size:12px}
+.msg-avatar{width:34px;height:34px;border-radius:50%;background:var(--surface,#fff);box-shadow:inset 0 0 0 1px var(--line);color:var(--green);display:grid;place-items:center;font-weight:650}
+.msg-main{padding:0;margin:0;min-height:0;min-width:0;display:grid;grid-template-rows:minmax(0,1fr)}
+#msg-welcome{place-self:center;text-align:center;padding:28px;max-width:310px}
+#msg-welcome strong{font-size:17px}
+#msg-welcome p{color:var(--muted);margin:7px 0}
+#msg-chat{display:flex;flex-direction:column;min-width:0}
+#msg-chat header{min-height:60px;overflow-wrap:anywhere}
+#msg-scroll{flex:1;padding:18px;background:var(--paper);overflow-anchor:none}
+#msg-log{display:flex;flex-direction:column;gap:12px}
+#msg-earlier{display:block;margin:0 auto 14px}
+.msg-row{align-self:flex-start;max-width:85%;background:var(--surface,#fff);border:1px solid var(--line);border-radius:16px 16px 16px 3px;padding:10px 14px;overflow-wrap:anywhere}
+.msg-mine{align-self:flex-end;background:var(--green-light);border-radius:16px 16px 3px 16px}
+.msg-row p{margin:0;white-space:pre-wrap}
+.msg-row time{display:block;font-size:10px;color:var(--muted);margin-top:5px;text-align:right}
+.msg-card{display:grid;justify-items:start;gap:4px;background:var(--surface,#fff);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:min(180px,45vw)}
+.msg-row p+.msg-card{margin-top:10px}
+.msg-card button{margin-top:5px}
+#msg-compose{padding:12px;border-top:1px solid var(--line)}
+.msg-entry{position:relative;display:flex;gap:8px;align-items:center}
+#msg-emoji[aria-expanded=true]{background:var(--green-light);color:var(--green)}
+#msg-emojis{position:absolute;z-index:2;bottom:calc(100% + 8px);left:0;width:min(356px,100%);max-height:min(370px,55dvh);display:flex;flex-direction:column;gap:6px;padding:12px;border-radius:14px;background:var(--surface,#fff);border:1px solid var(--line);box-shadow:0 8px 28px #0a302222}
+#msg-emoji-search{width:100%;flex:none}
+#msg-emoji-list{overflow:auto;overscroll-behavior:contain;padding:2px}
+#msg-emoji-list strong{display:block;font-size:12px;color:var(--muted);margin:6px 3px 4px}
+.msg-emoji-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(37px,1fr));gap:2px;margin-bottom:8px}
+.msg-emoji-grid button{background:transparent;border:0;padding:0;border-radius:9px;min-height:38px;font:23px/1 "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}
+.msg-emoji-grid button:is(:hover,:focus-visible){background:var(--green-light);outline-offset:-1px}
+#msg-text{min-width:0;flex:1;resize:vertical;min-height:46px;max-height:128px;padding:10px 12px;border-radius:10px;font:inherit;color:inherit;background:var(--surface,#fff);border:1px solid var(--line)}
+#msg-send{padding:10px 16px}
+#msg-back{display:none}
+#msg-attach{display:grid;gap:5px;margin:0 0 10px;padding:0 6px}
+#msg-file{min-width:0;width:100%}
+#msg-attach label{font-weight:600;font-size:12px}
+#msg-status:not(:empty){padding:9px 16px;border-top:1px solid var(--line);font-size:13px}
+@media(max-width:650px){
+  #messages{width:100vw;height:100dvh;border:0;border-radius:0}
+  .msg-layout{grid-template-columns:minmax(0,1fr)}
+  #messages.msg-active aside,#messages:not(.msg-active) .msg-main{display:none}
+  #msg-back{display:grid;font-size:24px}
+  #msg-text,#msg-search,#msg-emoji-search{font-size:16px}
+}
+@media(max-width:1060px){.header-actions .local{display:none}.header-actions{gap:2px}}
+@media(max-width:490px){#msg-badge{top:2px;right:-4px;line-height:16px;min-width:16px;font-size:10px}.header-actions .icon-button{width:31px;min-width:31px;flex-basis:31px;padding:5px}.topbar .brand-version{display:none}}
+
+/* Keep the active identity visible throughout an admin inspection. */
+#view-bar{position:sticky;top:0;z-index:500;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:5px 18px;padding:7px 14px;background:#49361c;color:#fff5df;font-size:13px;overflow-wrap:anywhere}
+#view-bar a,#view-live{font:inherit;border:0;padding:3px;background:none;color:inherit;text-decoration:underline;text-underline-offset:3px}
+.view-as :is(#account-open,#msg-open,#workbench-floating,.workbench-import,.worksheet-import-scope,#worksheet-archive-toggle,.wb-star,
+[data-worksheet-save],[data-worksheet-new],[data-worksheet-delete],[data-worksheet-share],
+.workbench-card button[aria-label^="Share"],#save-assembly,#save-backbone,#save-build-list-plasmids,
+#clear-parts,#new-build,#new-build-inline,#add-build-inline,#undo-build-remove,[data-remove-build],[data-remove],#edit-build-title,#edit-design-title,
+#compare-dropzone,#compare-clear,#compare-add-files,#compare-add-folder,[data-compare-remove],[data-compare-retry],
+#mrna-run,#mrna-analyse,#mrna-cancel,#mrna-add,#mrna-preset-save,#mrna-preset-delete,
+#mrna-import-design,#mrna-import-builds,#design-add-placeholder,#design-add-re,#apply-inventory-rules,#archive-fragments,#archive-plates,
+#reset-inventory,#reset-rules,#commit-upload,#import-plasmid,#bulk-plasmid-save){display:none!important}
+
+.view-as :is(.search-wrap:has(#fragment-search),#design-fragment-search,#plate-upload,#plasmid-upload,#custom-upload-panel){display:none!important}
+.view-denied body>:not(#view-bar){display:none!important}
+#messages .msg-row p{color:var(--ink)}
+#messages #msg-send{border-radius:9px;min-height:42px}
+
+/* Version updates use the same notes in the banner and in System. */
+#msg-update[hidden],.view-as #msg-update{display:none!important}
+#msg-update{display:flex;align-items:center;gap:16px;background:var(--green-light);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:0 0 22px;color:var(--ink)}
+#msg-update .msg-system-avatar{width:42px;height:42px;flex:none;align-self:flex-start}
+.msg-update-copy{flex:1;min-width:0}
+#msg-update-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:16px;letter-spacing:-.25px;margin:0}
+#msg-version{font-size:11px;color:var(--green);background:var(--surface,#fff);padding:3px 8px;border-radius:10px;letter-spacing:0}
+#msg-highlights,.msg-release ul{margin:5px 0 0;padding-left:17px;font-size:13px;line-height:1.5}
+#msg-highlights li::marker,.msg-release li::marker{color:var(--green)}
+#msg-update-dismiss{font-size:20px;align-self:flex-start;background:transparent;border-color:transparent}
+#msg-update-dismiss:hover{background:var(--surface,#fff)}
+#msg-update-error{font-size:12px;color:var(--red)}
+#msg-history{color:var(--green);white-space:nowrap}
+.msg-release{max-width:100%}
+.msg-release strong{color:var(--green)}
+@media(max-width:700px){
+  #msg-update{display:grid;grid-template-columns:1fr auto;gap:10px;padding:14px;position:relative}
+  #msg-update .msg-system-avatar{display:none}
+  .msg-update-copy{grid-column:1/-1}
+  #msg-update-title{padding-right:32px}
+  #msg-update-dismiss{position:absolute;right:6px;top:6px}
+  #msg-history{justify-self:start}
+}
+@media print{#msg-update{display:none!important}}

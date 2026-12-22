@@ -56,6 +56,7 @@
       try{await flush();await load(kind);if(active[kind]||!hasContent[kind])await startNew(kind);else{$('worksheet-new-title').textContent='Save this '+scopes[kind]+' worksheet?';$('worksheet-new-dialog').showModal();}}catch(error){notify(error.message);}
     }
     async function open(kind,id){
+      if(win.JunctionAccount?.viewing)return win.JunctionAccount.inspect({sheet:id,scope:kind});
       if(locked)return;lock(true);
       try{root.JunctionHomeController.startWorksheet('Saving the current worksheet…');await flush();await pause();root.JunctionHomeController.status('Loading '+(records[kind]?.find(item=>item.id===id)?.name||scopes[kind]+' worksheet')+'…');const result=await post(id?'/api/worksheets/'+id+'/open':'/api/worksheets/draft/open',{scope:kind});reload(result.view);}catch(error){resume();root.JunctionHomeController.cancel();notify(error.message);lock(false);}
     }

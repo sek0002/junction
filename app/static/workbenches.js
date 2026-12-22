@@ -134,6 +134,7 @@
       win.location.replace('/?instance='+Date.now()+'#'+view);
     }
     async function open(item){
+      if(win.JunctionAccount?.viewing)return win.JunctionAccount.inspect({bench:item.id});
       if(locked)return;lock(true);menu(false);
       try{root.JunctionHomeController.start('Saving the current Workbench…');await flush();await pause();root.JunctionHomeController.status('Loading '+item.name+'…');const result=await request('/api/workbenches/'+item.id+'/open');reload(result.view);}
       catch(error){resume();root.JunctionHomeController.cancel();notify(error.message);lock(false);}
@@ -158,6 +159,7 @@
       finally{$('workbench-save-submit').disabled=false;}
     });
     for(const[id,type]of [['workbench-save','save'],['workbench-share','share'],['workbench-new','new']])$(id).innerHTML=icon(type)+'<span class="bubble-all">All</span>';
+    $('msg-floating').addEventListener('click',()=>menu(false));
     $('workbench-menu-toggle').addEventListener('click',()=>menu($('workbench-floating-menu').hidden));
     $('workbench-save').addEventListener('click',()=>openSave());
     $('workbench-share').addEventListener('click',()=>{menu(false);root.JunctionWorksheetController.share({kind:null});});
@@ -174,6 +176,7 @@
     });
     doc.addEventListener('pointerdown',event=>{if(!event.target.closest('#workbench-floating'))menu(false);});
     $('workbench-floating').addEventListener('keydown',event=>{
+      if(event.target.closest('#msg-floating'))return;
       const buttons=[...$('workbench-floating-menu').querySelectorAll('button')];
       if(event.key==='Escape'){menu(false);$('workbench-menu-toggle').focus();}
       if(['ArrowUp','ArrowDown'].includes(event.key)){event.preventDefault();menu(true);const index=buttons.indexOf(doc.activeElement),next=event.key==='ArrowUp'?(index+1)%buttons.length:(index-1+buttons.length)%buttons.length;buttons[next]?.focus();}

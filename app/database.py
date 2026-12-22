@@ -1,11 +1,14 @@
 """Local SQLite inventory. Imports retain supplied sequence and physical DNA length."""
 import contextlib
+from contextvars import ContextVar
 import hashlib
 import json
 import os
 import re
 import sqlite3
 from pathlib import Path
+
+read_only = ContextVar('junction_read_only', default=False)
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTIVE_FRAGMENTS="fragments.archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM plates WHERE plates.plate_id=fragments.plate_id AND plates.archived_at IS NOT NULL)"
@@ -22,8 +25,12 @@ def db_path():
 @contextlib.contextmanager
 def connection():
     path = db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=20)
+    if read_only.get():
+        con = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=20)
+        con.execute('PRAGMA query_only=ON')
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(path, timeout=20)
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA foreign_keys=ON')
     try:

@@ -133,3 +133,62 @@ class FragmentComparisonTests(unittest.TestCase):
         self.assertEqual(len(result['matches']),2)
         self.assertTrue(all(h['short_match'] for h in result['matches']))
         self.assertIn('not establish unique',result['metadata']['limitations'])
+
+class NestedComparisonTests(unittest.TestCase):
+    def setUp(self):
+        self.seq = sequence(180)
+        self.reference = {'name': 'Annotated', 'source': 'Build list', 'circular': True, 'sequence': self.seq,
+            'features': [
+                {'source': 'fragment', 'label': 'Parent', 'start': 15, 'end': 120, 'fragment_id': 1},
+                {'source': 'nested_fragment', 'label': 'Child', 'start': 50, 'end': 64,
+                 'fragment_id': 2, 'parent_fragment_id': 1, 'strand': -1},
+            ]}
+
+    def compare(self, query, refs=None):
+        return compare_record({'name': 'Read', 'sequence': query}, [], refs or [self.reference], infer=False)
+
+    def test_short_child_substitution_and_rotated_reversed_alias(self):
+        mutated = self.seq[:53] + ('C' if self.seq[53] != 'C' else 'T') + self.seq[54:]
+        query = _rc(mutated[55:] + mutated[:55])
+        alias = {'name': 'First', 'source': 'saved plasmid', 'circular': True,
+                 'sequence': _rc(self.seq[71:] + self.seq[:71])}
+        record = self.compare(query, [alias, self.reference])
+        self.assertEqual(len(record['matches']), 1)
+        self.assertEqual(record['matches'][0]['name'], 'First')
+        parent, child = record['matches'][0]['nested_matches']
+        self.assertFalse(parent['exact'])
+        self.assertFalse(child['exact'])
+        self.assertEqual(child['strand'], '+')
+        self.assertEqual(child['query_spans'], [[171, 180], [0, 5]])
+        self.assertEqual(child['changes'][0]['original_query_spans'], [[1, 2]])
+        self.assertEqual(child['changes'][0]['query_bases'], query[1])
+        self.assertAlmostEqual(child['identity'], 13 / 14)
+        self.assertEqual(child['coverage'], 1)
+        self.assertEqual(len(record['fragment_matches']), 2)
+
+    def test_mutation_outside_insert_affects_only_parent(self):
+        query = self.seq[:33] + ('C' if self.seq[33] != 'C' else 'T') + self.seq[34:]
+        parent, child = self.compare(query)['matches'][0]['nested_matches']
+        self.assertFalse(parent['exact'])
+        self.assertTrue(child['exact'])
+        self.assertEqual(child['query_spans'], [[50, 64]])
+        self.assertEqual(child['strand'], '-')
+
+    def test_insertions_and_deletions_are_scored_in_the_annotated_interval(self):
+        self.reference['circular'] = False
+        for replacement in ('NN', ''):
+            query = self.seq[:57] + replacement + self.seq[58:]
+            child = self.compare(query)['matches'][0]['nested_matches'][1]
+            self.assertFalse(child['exact'])
+            self.assertEqual(child['query_spans'], [[50, 63 + len(replacement)]])
+            self.assertIn('insertion' if replacement else 'deletion', [c['type'] for c in child['changes']])
+
+    def test_missing_child_shows_a_gap_without_counting_it_as_a_hit(self):
+        self.reference['circular'] = False
+        self.reference['features'][1].update(start=49, end=56)
+        record = self.compare(self.seq[:49] + self.seq[56:])
+        child = record['matches'][0]['nested_matches'][1]
+        self.assertEqual(child['status'], 'Deleted')
+        self.assertEqual(child['coverage'], 0)
+        self.assertEqual(child['query_spans'], [[49, 49]])
+        self.assertEqual([h['name'] for h in record['fragment_matches']], ['Parent'])

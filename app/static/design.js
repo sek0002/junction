@@ -251,7 +251,21 @@
   document.addEventListener('keydown',event=>{if(event.key==='Escape'){searchRevision++;clearTimeout(searchTimer);$('design-search-results').classList.add('hidden');}});
   root.JunctionDesign={
     snapshot:()=>JSON.parse(JSON.stringify(saved)),
+    async fragmentsForImport(){
+      const design=current(),version=revision;
+      if(!design?.entries.length)throw Error('Add fragments or inserts in Design first.');
+      // Generated output is transient. Recreate it from the active draft after a reload.
+      let result=lastResult;
+      if(!result){
+        const response=await request('/api/design/preview?generate=true',payload());
+        result=await response.json();
+      }
+      if(version!==revision||design!==current())throw Error('The design changed. Reopen the import to refresh it.');
+      if(!result.valid)throw Error(result.errors?.[0]||'Resolve the errors in Design before importing.');
+      return {name:design.name,enzyme:design.enzyme,entries:result.entries,generated:result.generated};
+    },
     restore(data){
+      revision++;requestRevision++;lastResult=null;preview=null;allowInternalBsmbi=false;
       if(data&&Array.isArray(data.designs)&&data.designs.length){saved=JSON.parse(JSON.stringify(data));saved.designs=saved.designs.filter(d=>d&&typeof d.id==='string'&&Array.isArray(d.entries)).map(d=>({include_re_sites:true,reverse_output:false,make_twist_compatible:false,left_adapter_enzyme:null,right_adapter_enzyme:null,use_table:false,table_rows:[],...d}));}
       if(!saved.designs.length)saved={designs:[fresh()],activeId:null};
       if(!saved.designs.some(d=>d.id===saved.activeId))saved.activeId=saved.designs[0].id;

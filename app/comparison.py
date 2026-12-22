@@ -6,7 +6,7 @@ import re
 
 from .exports import parse_sequence_file
 
-from .alignment import _align, _anchors, _rc, _summarize, infer_database_candidates, rank_candidates
+from .alignment import _align, _anchors, _rc, _summarize, compare_sequences, infer_database_candidates, rank_candidates
 from .sequence_engine import digest_fragment, restriction_sites
 from .comparison_metrics import annotate_percentages, adjusted_percentages
 from .coding_analysis import annotate_coding, query_translation_report
@@ -163,21 +163,97 @@ def _reference_key(candidate):
     return sha256(sequence.encode()).hexdigest(),circular
 
 
+def _nested_path(candidate):
+    """Use the annotated product, since separately prepared children aren't in parts."""
+    features = candidate.get('features') or []
+    if not any(f.get('source') == 'nested_fragment' for f in features):
+        return None
+    parts = sorted((f for f in features if f.get('source') in
+                    ('retained_backbone', 'fragment', 'nested_fragment')), key=lambda f: f['start'])
+    parents = {f['fragment_id']: f['label'] for f in parts if f['source'] == 'fragment'}
+    return {
+        'parts': [f['label'] for f in parts],
+        'part_orientations': [f.get('strand', 1) for f in parts],
+        'part_parents': [parents.get(f.get('parent_fragment_id')) for f in parts],
+        'fragment_ids': [f['fragment_id'] for f in parts if f['source'] != 'retained_backbone'],
+    }
+
+
+def _nested_matches(alignment, features, inventory):
+    """Score recorded parent and child intervals on the same alignment as the plasmid."""
+    children = [f for f in features if f.get('source') == 'nested_fragment']
+    parent_ids = {f['parent_fragment_id'] for f in children}
+    parents = {f['fragment_id']: f for f in features
+               if f.get('source') == 'fragment' and f.get('fragment_id') in parent_ids}
+    ar, aq = alignment['aligned_reference'], alignment['aligned_query']
+    columns = [i for i, base in enumerate(ar) if base != '-']
+    query_pos = [0]
+    for base in aq:
+        query_pos.append(query_pos[-1] + (base != '-'))
+    total = query_pos[-1]
+    reverse = alignment['orientation'] == '-'
+    hits = []
+    for f in [*parents.values(), *children]:
+        start, end = f['start'], f['end']
+        if not 0 <= start < end <= len(columns):
+            continue
+        # Include internal insertions, without claiming gaps just outside the feature.
+        left, right = columns[start], columns[end - 1] + 1
+        ref, obs = ar[left:right], aq[left:right]
+        offset = alignment['rotation'] + query_pos[left]
+        size = query_pos[right] - query_pos[left]
+        if reverse:
+            ref, obs = _rc(ref), _rc(obs)
+            offset = total - offset - size
+        if alignment.get('circular'):
+            offset %= total
+        changes, _ = _summarize(ref, obs, offset, '+', total)
+        for change in changes:
+            pos = offset + change['query_start']
+            length = change['query_end'] - change['query_start']
+            if not length and not alignment.get('circular'):
+                change['original_query_spans'] = [[pos, pos]]
+        part = inventory.get(f['fragment_id'], f)
+        parent = parents.get(f.get('parent_fragment_id'))
+        label = 'Nested insert in ' + parent['label'] if parent else 'Parent with nested inserts'
+        paired = sum(a != '-' and b != '-' for a, b in zip(ref, obs))
+        hit = {
+            'id': f['fragment_id'], 'name': f['label'], 'plate_id': part.get('plate_id', ''),
+            'well': part.get('well', ''), 'representation': label, 'nested': True,
+            'parent_fragment_id': f.get('parent_fragment_id'),
+            'strand': '-' if reverse != (f.get('strand') == -1) else '+',
+            'reference_length': end - start, 'reference_span': [start, end],
+            'query_spans': _spans(offset, size, total) if size else [[offset, offset]],
+            'identity': sum(a == b for a, b in zip(ref, obs)) / len(ref),
+            'coverage': paired / (end - start), 'exact': not changes, 'short_match': end - start < 30,
+            'changes': changes, 'status': 'Exact' if not changes else 'Deleted' if not size else 'Differences',
+        }
+        hits.append(annotate_percentages(hit, ref, obs))
+    return hits
+
+
 def compare_record(record,fragments,references,enzyme='auto',infer=True):
     query=record['sequence'];modes=MODES if enzyme=='auto' else (enzyme,)
     candidates=[dict(item) for item in references];metadata={};inferred=[]
     if infer:
+        # Worksheet snapshots are comparison targets only, not library backbones.
+        backbones = [item for item in references if item.get('source') != 'Assembly worksheet']
         for mode in modes:
-            generated=infer_database_candidates(query,fragments,enzyme=mode,max_candidates=64,max_parts=20,backbones=references)
+            generated=infer_database_candidates(query,fragments,enzyme=mode,max_candidates=64,max_parts=20,backbones=backbones)
             metadata[mode]=generated['metadata']
             inferred.extend(dict(p,assembly_enzymes=[mode],source='inferred from plate fragments') for p in generated['candidates'])
         candidates.extend(inferred)
     combined={}
+    nested_references={}
     for candidate in candidates:
         key=_reference_key(candidate)
+        nested_path = _nested_path(candidate)
+        if nested_path:
+            nested_references.setdefault(key, candidate)
+            candidate = candidate | nested_path
         paths=[]
         if candidate.get('parts'):
-            paths=[{field:candidate[field] for field in ('name','source','parts','fragment_ids','part_orientations','backbone_id','slot_id','assembly_enzymes') if field in candidate}]
+            paths=[{field:candidate[field] for field in ('name','source','parts','fragment_ids','part_orientations','part_parents','backbone_id','slot_id','assembly_enzymes') if field in candidate}]
         if key not in combined:
             combined[key]=dict(candidate,aliases=[{'name':candidate['name'],'source':candidate['source']}],assembly_enzymes=list(candidate.get('assembly_enzymes',[])),assembly_paths=paths)
         else:
@@ -186,11 +262,30 @@ def compare_record(record,fragments,references,enzyme='auto',infer=True):
             match['assembly_paths'].extend(paths)
             if not match.get('parts') and candidate.get('parts'):match['parts']=candidate['parts']
     ranked=rank_candidates(query,combined.values(),limit=5) if combined else []
+    inventory = {part['id']: part for part in fragments} if nested_references else {}
     for match in ranked:
+        nested = nested_references.get(_reference_key(match)) if nested_references else None
+        if nested:
+            # Identical circular aliases need not share an origin or a strand.
+            alignment = match
+            if nested['sequence'] != match['sequence']:
+                alignment = compare_sequences(nested['sequence'], query, circular=match['circular'])
+                alignment['circular'] = match['circular']
+            match['nested_matches'] = _nested_matches(alignment, nested['features'], inventory)
         annotate_coding(match,record.get('features'))
     # A high-identity circular reference can establish circular context for FASTA.
     circular=bool(record.get('circular') or ranked and ranked[0].get('circular') and ranked[0]['adjusted_identity']>=.95)
     fragments_result=fragment_matches(query,fragments,modes,circular=circular)
+    if ranked and ranked[0].get('nested_matches') and ranked[0]['adjusted_identity'] >= .95:
+        # Count the assembled interval once, even when a library payload also matched.
+        nested_hits = [hit for hit in ranked[0]['nested_matches'] if hit['coverage'] > 0]
+        ids = {hit['id'] for hit in nested_hits}
+        library = fragments_result['matches']
+        fragments_result['metadata']['replaced_matches'] = [hit for hit in library if hit['id'] in ids]
+        hits = [hit for hit in library if hit['id'] not in ids] + nested_hits
+        hits.sort(key=lambda hit: (hit['query_spans'][0][0], -hit['reference_length'], hit['name']))
+        fragments_result['matches'] = hits
+        fragments_result['metadata']['matched_fragments'] = len(hits)
     counts=Counter(site['enzyme'] for site in restriction_sites(query,circular=circular) if site['enzyme'] in ('BsaI','BsmBI'))
     compatible=ranked[0].get('assembly_enzymes',[]) if ranked and ranked[0]['adjusted_identity']>=.95 else []
     return {'query_name':record['name'],'query_length':len(query),'query_sequence':query,'query_features':record.get('features',[]),
@@ -201,4 +296,4 @@ def compare_record(record,fragments,references,enzyme='auto',infer=True):
             'basis':'Auto tests all assembly modes. Retained recognition sites alone do not identify the assembly enzyme.'},
         'fragment_matches':fragments_result['matches'],'fragment_search':fragments_result['metadata'],
         'source_counts':dict(Counter(p['source'] for p in references)),
-        'note':'Closest alignments within saved plasmids, valid build-list/recipe assemblies, and a bounded search of oriented fragments and retained backbone cassettes. Fragment matches can overlap and do not establish a unique assembly.'}
+        'note':'Closest alignments within saved plasmids, saved Assembly worksheets in this workbench, valid build-list/recipe assemblies, and a bounded search of oriented fragments and retained backbone cassettes. Fragment matches can overlap and do not establish a unique assembly.'}

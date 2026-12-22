@@ -63,6 +63,16 @@
 #mrna-assembly-error:empty{display:none}
 .mrna-record-assembly{padding:7px 9px;border-left:3px solid var(--green);font-size:12px;background:var(--soft)}
 .mrna-build-import{margin:12px 0 18px}
+#mrna-design-import{width:min(540px,calc(100vw - 32px));border:1px solid var(--line);border-radius:var(--radius);background:var(--surface,#fff);color:var(--ink);box-shadow:0 20px 80px #0004}
+#mrna-design-status{overflow-wrap:anywhere}
+#mrna-design-add{margin-left:auto}
+#mrna-design-import .mrna-actions{margin-top:12px;justify-content:space-between}
+#mrna-design-options{max-height:42vh;overflow:auto;margin-top:8px}
+#mrna #mrna-design-options label{display:flex;flex-direction:row;align-items:center;gap:12px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer;overflow-wrap:anywhere}
+#mrna-design-options input{width:auto;flex:none;margin:0;accent-color:var(--green)}
+#mrna-design-options small{display:block;color:var(--muted);font-weight:400;margin-top:3px}
+#mrna-design-options label:has(:checked){background:var(--green-light)}
+#mrna-design-options label:has(:disabled){color:var(--muted);cursor:default}
 .mrna-build-search-wrap{position:relative;min-width:0}
 .mrna-build-matches{position:absolute;top:100%;left:0;right:0;z-index:25;max-height:320px;overflow:auto;background:var(--surface,#fff);border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 24px #0002;padding:5px}
 .mrna-fragment-option{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;border:0;background:none;color:var(--ink);text-align:left;padding:10px;border-radius:5px}

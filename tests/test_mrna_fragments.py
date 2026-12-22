@@ -164,6 +164,27 @@ class FragmentInputAPITests(unittest.TestCase):
             self.assertIn(self.client.post('/api/mrna/assemble',json=request|patch).status_code,(404,422))
         self.assertEqual(store.get_fragment(self.ids[0])['sequence'],fixture()['fragments'][0]['sequence'])
 
+    def test_design_snapshots_mix_with_library_references_without_creating_stock(self):
+        first, second = fixture()['fragments']
+        before = len(store.fragments())
+        for sources in ([first, second], [self.ids[0], second], [first, self.ids[1]]):
+            with self.subTest(sources=sources):
+                response = self.client.post('/api/mrna/assemble', json={'sources': sources})
+                self.assertEqual(response.status_code, 200, response.text)
+                rows = response.json()['assembly']['fragments']
+                self.assertEqual([row['name'] for row in rows], [first['name'], second['name']])
+                for row, source in zip(rows, sources):
+                    if isinstance(source, dict):
+                        self.assertIsNone(row['id'])
+                        self.assertIsNone(row['plate_source'])
+                        self.assertEqual(row['sequence'], source['sequence'])
+                    else:
+                        self.assertEqual(row['id'], source)
+                        self.assertIsNotNone(row['plate_source'])
+        self.assertEqual(len(store.fragments()), before)
+        for sources in ([first, first], [first | {'sequence': 'invalid'}], [first] * 33):
+            self.assertEqual(self.client.post('/api/mrna/assemble', json={'sources': sources}).status_code, 422)
+
     def test_preview_returns_oriented_ends_for_valid_and_invalid_junctions(self):
         request = {'fragment_ids': self.ids, 'enzyme': 'BsaI'}
         for valid in (True, False):

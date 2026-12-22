@@ -1,4 +1,4 @@
-"""Bounded joint donor search using imported fragment boundaries only."""
+"""Joint matching of complete coding sequences and imported physical donors."""
 from collections import defaultdict
 from copy import deepcopy
 import hashlib
@@ -71,7 +71,16 @@ def donor_sites(record, translate):
     return sites
 
 
+def whole_cds_site(record, protein):
+    # A plain input has one known span. Keep it distinct from physical stock.
+    dna = record['sequence']
+    return {'kind': 'cds', 'fragment_name': record['name'] + ' · CDS',
+            'template': ('cds', protein), 'original': dna, 'regions': [[1, len(dna)]]}
+
+
 def donor_sequence(site, cds):
+    if site.get('kind') == 'cds':
+        return cds
     dna=list(site['original'])
     for position,index in site['mapping'].items():
         base=cds[index];dna[position]=base if site['sign']>0 else base.translate(_COMPLEMENT)
@@ -79,6 +88,8 @@ def donor_sequence(site, cds):
 
 
 def apply_donor(site, donor, cds):
+    if site.get('kind') == 'cds':
+        return donor
     output=list(cds)
     for position,index in site['mapping'].items():
         base=donor[position];output[index]=base if site['sign']>0 else base.translate(_COMPLEMENT)
@@ -86,10 +97,22 @@ def apply_donor(site, donor, cds):
 
 
 def fragment_library(records, sequences):
-    """Only validated, full physical donors; reverse complements deduplicate."""
+    """CDSs retain their coding strand. Only physical donors deduplicate across strands."""
     library={}
+    plain = {seq for record, seq in zip(records, sequences) if seq and not record.get('assembly')}
     for index,(record,sequence) in enumerate(zip(records,sequences)):
         if sequence is None:continue
+        if sequence in plain:
+            key = hashlib.sha256(sequence.encode()).hexdigest()
+            entry = library.setdefault(('cds', key), {
+                'id': 'cds-'+key[:16], 'kind': 'cds', 'name': record['name']+' · CDS',
+                'sequence': sequence, 'length': len(sequence), 'sha256': key, 'usages': []})
+            entry['usages'].append({
+                'input_index': index, 'input_name': record['name'], 'group': record['group'],
+                'fragment_name': record['name']+' · CDS', 'assembled_start': 1,
+                'assembled_end': len(sequence), 'assembled_length': len(sequence)})
+        if not record.get('assembly'):
+            continue
         prepared=prepare_assembly(record['assembly'])
         coordinates={f['fragment_index']:{'start':f['start']+1,'end':f['end']+4} for f in prepared['_result']['features'] if f.get('source')=='fragment'}
         for fragment_index,fragment in enumerate(project_fragments(record['assembly'],sequence)['fragments']):
@@ -144,18 +167,27 @@ def match_batch(batch, *, solve=None, translate=None, metric=None, consensus=Non
                 for p,base in zip(positions,codon):dna[p]=base if site['sign']>0 else base.translate(_COMPLEMENT)
             return ''.join(dna)
     records=deepcopy(batch['records'])
-    if len(records)<2 or any(not r.get('assembly') for r in records):
-        raise ValueError('Match fragments requires at least two imported fragment assemblies.')
+    if len(records)<2:
+        raise ValueError('Match fragments requires at least two inputs.')
     source_indices=batch.get('_source_indices',list(range(len(records))))
     started=time.monotonic();deadline=started+seconds;solves=0;attempted=0;cache={};exhausted=False
-    params=[];sites=[];proteins=[];preserved=[]
-    for i,record in enumerate(records):
+    params=[];sites=[];preserved=[]
+    proteins = [translate(record['sequence']) for record in records]
+    plain_proteins = {protein for record, protein in zip(records, proteins) if not record.get('assembly')}
+    for record, protein in zip(records, proteins):
         p=deepcopy(record.get('parameters') or batch['parameters'])
-        p['avoid_restriction_sites']=canonical_names([*p['avoid_restriction_sites'],*active_enzymes(record['assembly']['enzyme'])])
-        params.append(p);sites.append(donor_sites(record,translate));proteins.append(translate(record['sequence']))
-        prepared=prepare_assembly(record['assembly'])
+        assembly = record.get('assembly')
+        donors, fixed = [], []
+        if assembly:
+            p['avoid_restriction_sites']=canonical_names([*p['avoid_restriction_sites'],*active_enzymes(assembly['enzyme'])])
+            donors = donor_sites(record, translate)
+            fixed = prepare_assembly(assembly)['preserve_regions']
+        if protein in plain_proteins:
+            donors.append(whole_cds_site(record, protein))
+        params.append(p)
+        sites.append(donors)
         stops=[[i+1,i+3] for i in range(0,len(record['sequence']),3) if translate(record['sequence'][i:i+3])=='*']
-        preserved.append(merged_regions([*record['preserve_regions'],*prepared['preserve_regions'],*stops]))
+        preserved.append(merged_regions([*record['preserve_regions'],*fixed,*stops]))
     immutable=deepcopy(preserved)
     current=[None]*len(records);reports=[None]*len(records);proposals=[[] for _ in records];errors=[]
 
@@ -176,7 +208,8 @@ def match_batch(batch, *, solve=None, translate=None, metric=None, consensus=Non
         if any(designed[a-1:b]!=original[a-1:b] for a,b in immutable[index]):
             raise ValueError('Shared fragment optimisation changed an original protected region.')
         check_cds_exclusions(designed,params[index])
-        project_fragments(records[index]['assembly'],designed)
+        if records[index].get('assembly'):
+            project_fragments(records[index]['assembly'],designed)
         if not math.isfinite(metric(designed,params[index])):raise ValueError('Codon objective score is unavailable.')
         result['report']={**result['report'],'matching_seed':seed}
         cache[key]=result;return result
@@ -202,19 +235,23 @@ def match_batch(batch, *, solve=None, translate=None, metric=None, consensus=Non
         if current[index] is not None:
             for site in donors:grouped[site['template']].append((index,site))
     groups=[members for members in grouped.values() if len({i for i,_ in members})>1]
-    groups.sort(key=lambda members:(-(len(members)-1)*len(members[0][1]['original']),members[0][1]['template']))
+    groups.sort(key=lambda members:(members[0][1].get('kind') == 'cds',-(len(members)-1)*len(members[0][1]['original']),str(members[0][1]['template'])))
     def unique_count(sequences):
         values=set()
         for i,donors in enumerate(sites):
             if sequences[i] is None:continue
             for site in donors:
-                dna=donor_sequence(site,sequences[i]);values.add(min(dna,reverse_complement(dna)))
+                if site.get('kind') == 'cds':
+                    if not records[i].get('assembly'):
+                        values.add(('cds', sequences[i]))
+                else:
+                    dna=donor_sequence(site,sequences[i]);values.add(min(dna,reverse_complement(dna)))
         return len(values)
     decisions=[]
     for members in groups:
         indices=sorted({i for i,_ in members});first=members[0][1]
         pool={donor_sequence(site,sequence) for i,site in members for sequence in [records[i]['sequence'],*proposals[i],current[i]]}
-        if consensus:pool.add(consensus(first,[params[i] for i in indices]))
+        if consensus and first.get('kind') != 'cds':pool.add(consensus(first,[params[i] for i in indices]))
         def inserted(donor):
             trial=dict(enumerate(current))
             for i,site in members:trial[i]=apply_donor(site,donor,trial[i])
@@ -262,4 +299,7 @@ def match_batch(batch, *, solve=None, translate=None, metric=None, consensus=Non
         'seed':batch['seed'],'max_optimiser_calls':max_solves,'planning_budget_seconds':seconds,
         'elapsed_seconds':round(time.monotonic()-started,3),'decisions':decisions,'library':library}
     failed_names={records[i]['name'] for i,sequence in enumerate(current) if sequence is None}
+    if plain_proteins:
+        report['scope'] = 'Standalone inputs use their whole CDS. Assemblies also retain their physical donor boundaries.'
+        report['method'] = 'Match physical donors first, then compare whole coding sequences for selected sequence inputs.'
     return {'sequences':current,'optimization_reports':reports,'report':report,'errors':[e for e in errors if e['name'] in failed_names]}

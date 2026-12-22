@@ -90,6 +90,17 @@ def translation(config, sequence, five, three, organism):
         return None,'The connected RiboNN predictor failed for this sequence.'
 
 
+def input_cds(record, batch, index, sequence_type, np):
+    # Both passes need the same starting sequence, including for a selected subset.
+    seed = batch['seed'] + index
+    np.random.seed(seed)
+    random.seed(seed)
+    if record['kind'] == 'protein':
+        params = record.get('parameters') or batch['parameters']
+        return sequence_type.reverse_translate(record['sequence'], params['organism'])
+    return record['sequence']
+
+
 def run(data):
     config=data['config'];source=Path(config['source'])
     sys.path.insert(0,str(source/'src'))
@@ -111,7 +122,11 @@ def run(data):
     if data['action']=='match':
         try:from .mrna_matching import match_batch
         except ImportError:from mrna_matching import match_batch
-        return match_batch(data['batch'])
+        batch = data['batch']
+        indices = batch.get('_source_indices', range(len(batch['records'])))
+        records = [dict(record, sequence=input_cds(record, batch, index, Sequence, np), kind='nucleotide')
+                   for index, record in zip(indices, batch['records'])]
+        return match_batch(dict(batch, records=records))
     if data['action']=='quality':return design_quality(data['sequence'],data['parameters'])
     if data['action']=='stability':
         if not degscore_ready:return {'available':False,'scores':None,'message':'DegScore is not connected.'}
@@ -125,9 +140,7 @@ def run(data):
     batch=data['batch'];record=data['record'];params=dict(record.get('parameters') or batch['parameters']);organism=params['organism']
     required=active_enzymes(record['assembly']['enzyme']) if record.get('assembly') else ()
     params['avoid_restriction_sites']=canonical_names([*params['avoid_restriction_sites'],*required])
-    np.random.seed(batch['seed']+data['index']);random.seed(batch['seed']+data['index'])
-    sequence=record['sequence']
-    if record['kind']=='protein':sequence=Sequence.reverse_translate(sequence,organism)
+    sequence=input_cds(record,batch,data['index'],Sequence,np)
     protein=str(Sequence(sequence).amino_acid_sequence)
     if '*' in protein.rstrip('*'):raise ValueError('The coding sequence contains an internal stop codon.')
     five=''.join((record['five_prime_utr'] if record.get('five_prime_utr') is not None else batch['five_prime_utr']).split()).upper().replace('U','T')

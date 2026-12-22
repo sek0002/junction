@@ -326,6 +326,7 @@ def save_draft(db,scope,data,workspace=None):
 
 
 def migrate_recovered(db):
+    if store.read_only.get():return
     # Old automatic recoveries remain restorable in Archive, never duplicate again.
     rows=db.execute("SELECT * FROM saved_worksheets WHERE user_id=? AND workbench_id IS ? AND archived_at IS NULL AND name LIKE 'Recovered %' ORDER BY updated_at DESC,id",(user_id(),parent(db))).fetchall()
     for row in rows:

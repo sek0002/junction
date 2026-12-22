@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, model_validator, field_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator, field_validator
 from . import database as store
 from .auth import user_id
 from .mrna_restrictions import canonical_names, recognition_hits, supported_names
@@ -130,9 +130,8 @@ def plate_source(fragment):
     return {key: fragment[key] for key in ('sequence', 'plate_id', 'well')}
 
 
-class AssemblyFragment(BaseModel):
-    plate_source: PlateSource | None = None
-    id: int | None = None
+class DesignFragment(BaseModel):
+    """A private donor snapshot with no inventory identity."""
     name: str = Field(min_length=1, max_length=1000)
     sequence: str = Field(min_length=1, max_length=40000)
 
@@ -142,6 +141,11 @@ class AssemblyFragment(BaseModel):
         value=''.join(value.split()).upper()
         if set(value)-set('ACGT'):raise ValueError('Donor DNA must contain only A, C, G and T.')
         return value
+
+
+class AssemblyFragment(DesignFragment):
+    plate_source: PlateSource | None = None
+    id: int | None = None
 
 
 class FragmentAssembly(BaseModel):
@@ -251,7 +255,8 @@ def export_fragment_comparison(payload:FragmentProjection):
 
 
 class AssembleInput(BaseModel):
-    fragment_ids: list[int] = Field(min_length=1,max_length=32)
+    sources: list[int | DesignFragment] = Field(
+        min_length=1, max_length=32, validation_alias=AliasChoices('sources', 'fragment_ids'))
     enzyme: Literal['BsaI','BsmBI','BsmBI + BsaI'] = 'BsaI'
     frame: Literal['auto',1,2,3,-1,-2,-3] = 'auto'
     cds_start: int | None = Field(None,ge=1)
@@ -261,15 +266,20 @@ class AssembleInput(BaseModel):
 @router.post('/assemble')
 def assemble_input(payload:AssembleInput):
     user_id()
-    if len(set(payload.fragment_ids))!=len(payload.fragment_ids):raise HTTPException(422,'Choose each donor fragment once.')
+    keys = [source.sequence if isinstance(source, DesignFragment) else source for source in payload.sources]
+    if len(set(keys)) != len(keys):
+        raise HTTPException(422, 'Choose each donor fragment once.')
     fragments=[]
-    for identifier in payload.fragment_ids:
+    for identifier in payload.sources:
+        if isinstance(identifier, DesignFragment):
+            fragments.append(identifier.model_dump())
+            continue
         fragment=store.get_fragment(identifier)
         if not fragment:raise HTTPException(404,f'Fragment {identifier} is unavailable.')
         fragments.append({'id':fragment['id'],'name':fragment['name'],
             'sequence':fragment.get('construct_sequence') or fragment['sequence'], 'plate_source':plate_source(fragment)})
     try:
-        snapshot=FragmentAssembly(fragments=fragments,**payload.model_dump(exclude={'fragment_ids'})).model_dump()
+        snapshot=FragmentAssembly(fragments=fragments,**payload.model_dump(exclude={'sources'})).model_dump()
         result=prepare_assembly(snapshot)
     except InvalidAssembly as error:
         return JSONResponse(status_code=422, content={'detail':str(error), 'fragment_ends':error.fragment_ends})
@@ -346,8 +356,8 @@ class Batch(BaseModel):
         if self.match_fragments:
             names=self.match_record_names if self.match_record_names is not None else [r.name for r in self.records]
             chosen=[r for r in self.records if r.name in names]
-            if self.mode!='design' or len(names)!=len(set(names)) or len(chosen)!=len(names) or len(chosen)<2 or any(not r.assembly for r in chosen):
-                raise ValueError('Select at least two imported assemblies for fragment matching; selection names must be unique and belong to this batch.')
+            if self.mode!='design' or len(names)!=len(set(names)) or len(chosen)!=len(names) or len(chosen)<2:
+                raise ValueError('Select at least two inputs for fragment matching. Selection names must be unique and belong to this batch.')
         if len({r.name for r in self.records})!=len(self.records): raise ValueError('Use unique names for all input sequences.')
         total = 0
         for r in self.records:
